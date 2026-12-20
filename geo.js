@@ -57,3 +57,14 @@ export function countSignalsNearRoute(coords, signals, thresholdM = 25) {
   }
   return n;
 }
+
+// Apply a 30-second penalty per traffic signal near each route.
+// Mutates the route objects and returns them.
+export function applyTrafficLightPenalty(routes, signals) {
+  for (const r of routes || []) {
+    const count = countSignalsNearRoute(r.coords || [], signals || [], 25);
+    r.trafficLightCount = count;
+    r.durationSec = (r.durationSec || 0) + count * 30;
+  }
+  return routes;
+}

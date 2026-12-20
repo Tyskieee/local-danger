@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize, extname, sep } from "node:path";
 import { officialReports, officialHazardsForRoute } from "./official.js";
 import { validClientId, createRateLimiter } from "./rate-limit.js";
-import { distanceToPolylineMeters, countSignalsNearRoute } from "./geo.js";
+import { distanceToPolylineMeters, countSignalsNearRoute, applyTrafficLightPenalty } from "./geo.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "127.0.0.1";
@@ -919,6 +919,23 @@ async function valhallaRoute(locations, excludeRings = []) {
 // Fetch several route options from Valhalla, including toll roads.
 const TRAFFIC_SIGNAL_CACHE = new Map();
 const TRAFFIC_SIGNAL_TTL_MS = 10 * 60 * 1000;
+const TRAFFIC_SIGNAL_CACHE_FILE = join(DATA_DIR, "traffic-signals-cache.json");
+try {
+  if (existsSync(TRAFFIC_SIGNAL_CACHE_FILE)) {
+    const raw = JSON.parse(readFileSync(TRAFFIC_SIGNAL_CACHE_FILE, "utf8"));
+    for (const [k, v] of Object.entries(raw || {})) {
+      TRAFFIC_SIGNAL_CACHE.set(k, v);
+    }
+  }
+} catch {}
+
+function persistTrafficSignalCache() {
+  try {
+    const obj = {};
+    for (const [k, v] of TRAFFIC_SIGNAL_CACHE.entries()) obj[k] = v;
+    writeFileSync(TRAFFIC_SIGNAL_CACHE_FILE, JSON.stringify(obj));
+  } catch {}
+}
 
 async function fetchTrafficSignals(bbox) {
   const key = [bbox.south, bbox.west, bbox.north, bbox.east].map((n) => n.toFixed(3)).join(",");
@@ -928,20 +945,28 @@ async function fetchTrafficSignals(bbox) {
   }
   const { south, west, north, east } = bbox;
   const q = `[out:json][timeout:10];node["highway"="traffic_signals"](${south},${west},${north},${east});out;`;
-  try {
-    const res = await fetch("https://overpass-api.de/api/interpreter", {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "data=" + encodeURIComponent(q),
-      signal: AbortSignal.timeout(2000),
-    });
-    const data = await res.json().catch(() => null);
-    const signals = (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
-    TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
-    return signals;
-  } catch {
-    return [];
+  const urls = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+  ];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "LocalDanger/1.0" },
+        body: "data=" + encodeURIComponent(q),
+        signal: AbortSignal.timeout(2000),
+      });
+      const data = await res.json().catch(() => null);
+      const signals = (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
+      TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
+      persistTrafficSignalCache();
+      return signals;
+    } catch {
+      // Try next mirror.
+    }
   }
+  return [];
 }
 
 async function valhallaRouteOptions(locations, opts = {}) {
@@ -1006,11 +1031,7 @@ async function valhallaRouteOptions(locations, opts = {}) {
       const cached = TRAFFIC_SIGNAL_CACHE.get(key);
       const fresh = cached && Date.now() - cached.at < TRAFFIC_SIGNAL_TTL_MS;
       if (fresh) {
-        for (const r of out) {
-          const count = countSignalsNearRoute(r.coords || [], cached.signals);
-          r.trafficLightCount = count;
-          r.durationSec = (r.durationSec || 0) + count * 30;
-        }
+        applyTrafficLightPenalty(out, cached.signals);
       } else {
         // Background fetch; do not block the response.
         fetchTrafficSignals(bbox)
