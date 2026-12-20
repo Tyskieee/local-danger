@@ -9,7 +9,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = "127.0.0.1";
 const ROOT = import.meta.dir;
 const PUBLIC_DIR = join(ROOT, "public");
-const DATA_DIR = join(ROOT, "data");
+const DATA_DIR = process.env.DATA_DIR || join(ROOT, "data");
 
 const UTILITY_TYPES = ["power", "water", "internet", "mobile"];
 const HAZARD_TYPES = ["flood", "traffic", "roadworks", "closure", "accident", "hazard"];
