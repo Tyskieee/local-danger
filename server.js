@@ -986,21 +986,41 @@ async function valhallaRouteOptions(locations, opts = {}) {
     }
   }
   // Account for traffic lights along each route (local cost model).
+  // Degrade gracefully: never wait on the external API. Use cached
+  // signals if available; otherwise kick off a background fetch and
+  // skip the adjustment for this response.
   if (out.length) {
     const allCoords = out.flatMap((r) => r.coords || []);
     if (allCoords.length) {
       const lats = allCoords.map((c) => c[1]);
       const lngs = allCoords.map((c) => c[0]);
-      const signals = await fetchTrafficSignals({
+      const bbox = {
         south: Math.min(...lats) - 0.001,
         west: Math.min(...lngs) - 0.001,
         north: Math.max(...lats) + 0.001,
         east: Math.max(...lngs) + 0.001,
-      });
-      for (const r of out) {
-        const count = countSignalsNearRoute(r.coords || [], signals);
-        r.trafficLightCount = count;
-        r.durationSec = (r.durationSec || 0) + count * 30;
+      };
+      const key = [bbox.south, bbox.west, bbox.north, bbox.east]
+        .map((n) => n.toFixed(3))
+        .join(",");
+      const cached = TRAFFIC_SIGNAL_CACHE.get(key);
+      const fresh = cached && Date.now() - cached.at < TRAFFIC_SIGNAL_TTL_MS;
+      if (fresh) {
+        for (const r of out) {
+          const count = countSignalsNearRoute(r.coords || [], cached.signals);
+          r.trafficLightCount = count;
+          r.durationSec = (r.durationSec || 0) + count * 30;
+        }
+      } else {
+        // Background fetch; do not block the response.
+        fetchTrafficSignals(bbox)
+          .then((signals) => {
+            TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
+          })
+          .catch(() => {});
+        for (const r of out) {
+          r.trafficLightCount = 0;
+        }
       }
     }
   }
