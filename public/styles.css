@@ -1353,6 +1353,8 @@ button {
   padding-bottom: 2px;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
 }
 
 .map-filter::-webkit-scrollbar {
@@ -1565,15 +1567,6 @@ button {
 .you-pin {
   background: transparent;
   border: none;
-}
-
-.you-pin.is-estimated .you-dot {
-  background: #f59e0b;
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px rgba(245, 158, 11, 0.4);
-}
-
-.you-pin.is-estimated .you-ring {
-  background: rgba(245, 158, 11, 0.28);
 }
 
 .you-ring {
@@ -2773,3 +2766,194 @@ button, .btn { min-height: 44px; }
   color: var(--brand-dark);
 }
 
+
+/* Trusted contacts (SOS) */
+.trusted-contacts { margin-top: 1rem; padding: 0.75rem; border: 1px solid #e2e8f0; border-radius: 8px; }
+.trusted-head h2 { margin: 0 0 0.25rem; font-size: 1rem; }
+.trusted-note { margin: 0 0 0.5rem; font-size: 0.8rem; color: #64748b; }
+.trusted-form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.trusted-form input { flex: 1 1 120px; padding: 0.4rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 6px; }
+.trusted-list { list-style: none; padding: 0; margin: 0; }
+.trusted-item { display: flex; justify-content: space-between; align-items: center; padding: 0.35rem 0; border-bottom: 1px solid #f1f5f9; }
+.sos-trusted { margin-top: 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.sos-trusted-label { font-size: 0.85rem; color: #475569; }
+.route-open-maps { margin-top: 0.75rem; }
+
+/* Command automation */
+.cmd-box { margin: 12px 0; padding: 12px; border: 1px solid var(--line, #ddd); border-radius: 10px; background: var(--card, #fff); }
+.cmd-box h2 { margin: 0 0 6px; font-size: 1rem; }
+.cmd-note { margin: 0 0 8px; font-size: 0.85rem; color: var(--muted, #555); }
+.cmd-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.cmd-row input { flex: 1 1 180px; min-width: 0; padding: 8px; border: 1px solid var(--line, #ddd); border-radius: 8px; }
+.cmd-status { margin: 8px 0 0; font-size: 0.85rem; min-height: 1.2em; }
+.map-cmd-btn { position: absolute; top: 8px; left: 8px; z-index: 650; border: 1px solid var(--line, #ddd); background: rgba(255,255,255,0.96); border-radius: 999px; padding: 6px 10px; font-size: 0.9rem; cursor: pointer; box-shadow: 0 2px 6px rgba(23,32,58,0.14); }
+.map-drive-btn { position: absolute; top: 8px; left: 56px; z-index: 650; border: 1px solid var(--line, #ddd); background: rgba(255,255,255,0.96); border-radius: 999px; padding: 10px 14px; font-size: 1.2rem; cursor: pointer; box-shadow: 0 2px 6px rgba(23,32,58,0.14); min-width: 52px; min-height: 52px; }
+
+/* Route alternatives */
+.route-alts { margin: 10px 0; padding: 8px; border-top: 1px solid var(--line, #ddd); }
+.route-alts-title { font-weight: 700; margin-bottom: 6px; }
+.route-alt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0; padding: 6px; border: 1px solid var(--line, #ddd); border-radius: 8px; }
+.route-alt-dist, .route-alt-time { font-weight: 600; }
+.route-alt-toll { color: var(--brand, #2f4be0); font-size: 0.8rem; }
+
+/* Accessibility: visible focus. */
+:focus-visible {
+  outline: 3px solid #2f4be0;
+  outline-offset: 2px;
+}
+
+/* ---------- Driving mode ---------- */
+.drive-mode {
+  position: fixed;
+  inset: 0;
+  z-index: 2500;
+  background: transparent;
+  pointer-events: none;
+}
+
+.drive-mode-top h2 {
+  color: #fff;
+  font-size: 1.2rem;
+  margin: 0 0 6px;
+}
+
+.drive-mode-top {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2501;
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  padding: 10px 12px;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.drive-mode-bottom {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2501;
+  pointer-events: auto;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  padding: 10px 12px;
+}
+
+.drive-mode[hidden] {
+  display: none;
+}
+
+.drive-mode-hint {
+  color: #cbd5e1;
+  margin: 0 0 16px;
+}
+
+.drive-mode-mic {
+  width: 100%;
+  min-height: 88px;
+  border: none;
+  border-radius: 20px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 1.3rem;
+  font-weight: 800;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+
+.drive-mode-heard {
+  min-height: 1.4em;
+  color: #e2e8f0;
+  margin: 0 0 14px;
+  font-weight: 600;
+}
+
+.drive-mode-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.drive-mode-btn {
+  min-height: 64px;
+  border-radius: 16px;
+  border: 1.5px solid #334155;
+  background: #1e293b;
+  color: #fff;
+  font-size: 1.1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drive-mode-btn:hover,
+.drive-mode-btn:active {
+  background: #334155;
+}
+
+/* ---------- Listening indicator ---------- */
+.drive-mode-mic.listening {
+  background: #dc2626;
+  animation: pulse-listen 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-listen {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.5); }
+  50% { box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }
+}
+
+.drive-mode-turns {
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 8px 0;
+  text-align: left;
+  background: #0f172a;
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+
+.drive-mode-turn-title {
+  color: #fff;
+  font-size: 1.1rem;
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+
+.drive-mode-turn {
+  color: #e2e8f0;
+  font-size: 0.95rem;
+  padding: 4px 0;
+  border-bottom: 1px solid #334155;
+}
+
+.drive-mode-turn:last-child {
+  border-bottom: none;
+}
+
+.drive-mode-turn-empty {
+  color: #cbd5e1;
+}
+
+/* ---------- Accessibility: motion and contrast ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  body { background: #fff; color: #000; }
+  button, .map-filter-btn, .map-layer-btn { border: 2px solid #000; }
+}
+
+/* ---------- Accessibility: large text support ---------- */
+html { font-size: 100%; }
+@media (min-width: 0) {
+  body { font-size: 1rem; line-height: 1.5; }
+}

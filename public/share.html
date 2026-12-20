@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live location share</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main style="padding:1rem;font-family:sans-serif">
+    <h1>Live location share</h1>
+    <p id="status">Loading...</p>
+    <div id="map" style="height:60vh;border-radius:8px"></div>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script>
+    (function () {
+      const token = new URLSearchParams(location.search).get("token");
+      const status = document.getElementById("status");
+      const map = L.map("map").setView([14.6, 121.0], 13);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(map);
+      let marker = null;
+      async function refresh() {
+        if (!token) { status.textContent = "Missing token."; return; }
+        try {
+          const res = await fetch("/api/live-share/" + encodeURIComponent(token));
+          const data = await res.json();
+          if (!res.ok) { status.textContent = data.error || "Not found."; return; }
+          status.textContent = "Last updated: " + new Date(data.updated_at).toLocaleTimeString();
+          if (!marker) {
+            marker = L.marker([data.lat, data.lng]).addTo(map);
+            map.setView([data.lat, data.lng], 15);
+          } else {
+            marker.setLatLng([data.lat, data.lng]);
+          }
+        } catch (e) {
+          status.textContent = "Could not load location.";
+        }
+      }
+      refresh();
+      setInterval(refresh, 10000);
+    })();
+  </script>
+</body>
+</html>

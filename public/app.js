@@ -93,9 +93,26 @@
     sosCopyBtn: $("sosCopyBtn"),
     sosAlert: $("sosAlert"),
     sosList: $("sosList"),
+    sosTrusted: $("sosTrusted"),
+    trustedList: $("trustedList"),
+    trustedName: $("trustedName"),
+    trustedExportBtn: $("trustedExportBtn"),
+    trustedImportBtn: $("trustedImportBtn"),
+    trustedPhone: $("trustedPhone"),
+    trustedForm: $("trustedForm"),
+    trustedAddBtn: $("trustedAddBtn"),
     alertsCount: $("alertsCount"),
     alertList: $("alertList"),
     driveBtn: $("driveBtn"),
+    driveMode: $("driveMode"),
+    driveModeMic: $("driveModeMic"),
+    driveModeHeard: $("driveModeHeard"),
+    driveModeTurns: $("driveModeTurns"),
+    driveModeReport: $("driveModeReport"),
+    driveModeVoiceAlerts: $("driveModeVoiceAlerts"),
+    driveModeStop: $("driveModeStop"),
+    driveModeOpenBtn: $("driveModeOpenBtn"),
+    mapDriveBtn: $("mapDriveBtn"),
     driveSheet: $("driveSheet"),
     driveClose: $("driveClose"),
     driveHint: $("driveHint"),
@@ -127,9 +144,6 @@
     routeVoice: $("routeVoice"),
     voiceBtn: $("voiceBtn"),
     voiceNote: $("voiceNote"),
-    navBtn: $("navBtn"),
-    walkBtn: $("walkBtn"),
-    navProgress: $("navProgress"),
     tabMap: $("tab-map"),
     tabSos: $("tab-sos"),
     tabReports: $("tab-reports"),
@@ -143,6 +157,11 @@
     cacheAreaBtn: $("cacheAreaBtn"),
     batterySaverBtn: $("batterySaverBtn"),
     safeShareBtn: $("safeShareBtn"),
+    cmdInput: $("cmdInput"),
+    cmdRunBtn: $("cmdRunBtn"),
+    cmdMicBtn: $("cmdMicBtn"),
+    cmdStatus: $("cmdStatus"),
+    mapCmdBtn: $("mapCmdBtn"),
   };
 
   function getClientId() {
@@ -180,6 +199,7 @@
     from: null,
     to: null,
     route: null,
+    alternatives: [],
     routeError: null,
     routeLoading: false,
     routeSeq: 0,
@@ -189,11 +209,14 @@
     callPanel: false,
     callMessage: "",
     driveOpen: false,
+  drivingMode: false,
     driveBusy: false,
     voiceOn: true,
     batterySaver: false,
     hiddenTypes: new Set(),
     activeLayer: null,
+    trafficLightsOn: false,
+    trafficLightMarkers: [],
     lowSignal: readLowSignal(),
     autoLowSignal: false,
     summarySavedAt: null,
@@ -575,6 +598,10 @@
   const reportLayer = L.layerGroup().addTo(map);
   map.on("zoomend", () => {
     if (state.summary) renderMarkers(state.summary.reports, state.summary.official);
+    if (state.trafficLightsOn) loadTrafficLights();
+  });
+  map.on("moveend", () => {
+    if (state.trafficLightsOn) loadTrafficLights();
   });
   const reportMarkers = new Map();
   const routeLayer = L.layerGroup().addTo(map);
@@ -644,6 +671,15 @@
     els.toast.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
+  }
+
+  function track(feature) {
+    try {
+      const key = "local-danger-usage";
+      const data = JSON.parse(localStorage.getItem(key) || "{}");
+      data[feature] = (data[feature] || 0) + 1;
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {}
   }
 
   function ago(ts) {
@@ -727,15 +763,6 @@
     } else {
       youMarker.setLatLng([lat, lng]);
     }
-  }
-
-  function setEstimatedMarker(on) {
-    try {
-      if (!youMarker) return;
-      const el = youMarker.getElement();
-      if (!el) return;
-      el.classList.toggle("is-estimated", !!on);
-    } catch {}
   }
 
   function setLocation(lat, lng) {
@@ -847,6 +874,7 @@
     clearRouteRefresh();
     state.routeSeq += 1;
     state.route = null;
+    state.alternatives = [];
     state.routeSavedAt = null;
     state.routeError = null;
     state.routeLoading = false;
@@ -880,7 +908,7 @@
     els.fromMeBtn.hidden = !showMe;
 
     const ready = Boolean(state.from && state.to);
-    els.routeBtn.disabled = !ready || state.routeLoading;
+    els.routeBtn.disabled = !ready || state.routeLoading || state.lowSignal;
     els.routeBtn.textContent = state.routeLoading
       ? "Finding a route…"
       : state.route
@@ -1064,17 +1092,6 @@
     return `${f.h.label} ${spokenDistance(f.ahead)}`;
   }
 
-  // ---------- Driver navigation mode ----------
-  const nav = {
-    active: false,
-    mode: "drive",
-    wakeLock: null,
-    lastFix: null,
-    lastRealFixTime: null,
-    deadReckoning: false,
-    deadReckonTimer: null,
-    lastRerouteAt: null,
-  };
 
   function stopRouteWatch() {
     if (routeVoice.watchId !== null && "geolocation" in navigator) {
@@ -1088,7 +1105,7 @@
   }
 
   function routeWatchNeeded() {
-    return "geolocation" in navigator && (nav.active || (Boolean(state.route) && state.voiceOn));
+    return "geolocation" in navigator && (Boolean(state.route) && state.voiceOn);
   }
 
   function startRouteWatch() {
@@ -1098,39 +1115,14 @@
         (pos) => {
           const lat = pos.coords.latitude;
           const lng = pos.coords.longitude;
-          // Estimate speed/heading from the fix when the device does not provide them.
-          let speed = (pos.coords.speed != null && pos.coords.speed >= 0) ? pos.coords.speed : null;
-          let heading = (pos.coords.heading != null && !isNaN(pos.coords.heading)) ? pos.coords.heading : null;
-          if (heading == null && nav.lastFix) {
-            heading = RH.bearing(nav.lastFix.lat, nav.lastFix.lng, lat, lng);
-          }
-          if (speed == null && nav.lastFix) {
-            const dt = (Date.now() - nav.lastFix.time) / 1000;
-            if (dt > 0) {
-              speed = RH.haversineM(nav.lastFix.lat, nav.lastFix.lng, lat, lng) / dt;
-            }
-          }
-          if (speed == null) speed = nav.mode === "walk" ? 5 / 3.6 : 35 / 3.6;
-          nav.lastFix = { lat, lng, speed, heading, time: Date.now() };
-          nav.lastRealFixTime = Date.now();
-          nav.deadReckoning = false;
-          setEstimatedMarker(false);
           routeVoice.lastLat = lat;
           routeVoice.lastLng = lng;
           setYouMarker(lat, lng);
-          if (nav.active) {
-            try { map.panTo([lat, lng], { animate: true }); } catch {}
-            updateNavProgress(lat, lng);
-          }
           if (state.voiceOn) announceRouteHazards(lat, lng);
         },
         () => {
           if (state.voiceOn) {
             els.voiceNote.textContent = t("voice.turnOnLocation");
-          }
-          if (nav.active) {
-            try { els.navProgress.textContent = "Location tracking failed. Check GPS."; } catch {}
-            toast("Location tracking failed.");
           }
         },
         { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
@@ -1151,16 +1143,14 @@
   }
 
   function stopRouteVoice() {
-    if (!nav.active) stopRouteWatch();
+    stopRouteWatch();
     routeVoice.route = null;
     routeVoice.hazards = [];
     routeVoice.announced = new Set();
-    if (!nav.active) {
-      try {
-        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      } catch {
-        /* voice output is optional */
-      }
+    try {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    } catch {
+      /* voice output is optional */
     }
   }
 
@@ -1202,7 +1192,7 @@
     if (merged.hasChanges) setVoiceNote(merged.hazards.length);
     // In driving mode, the next position fix speaks new hazards when no turn
     // step is due, so a step cannot cut off a hazard alert just spoken here.
-    if (routeVoice.lastLat != null && !nav.active) {
+    if (routeVoice.lastLat != null) {
       announceRouteHazards(routeVoice.lastLat, routeVoice.lastLng, merged.added.length > 0);
     }
   }
@@ -1220,7 +1210,7 @@
     }
     // Driving mode speaks its own steps, so skip the route summary then.
     // Low-signal mode also stays quiet on load until the driver asks for voice.
-    if (nav.active || state.lowSignal) return;
+    if (state.lowSignal) return;
     if (n) {
       speak(`Route ready. ${n} ${n === 1 ? "hazard" : "hazards"} ahead on your route.`);
     } else {
@@ -1231,11 +1221,6 @@
   function syncRouteVoice() {
     const r = state.route;
     els.routeVoice.hidden = !r;
-    els.navBtn.hidden = !r && !nav.active;
-    els.walkBtn.hidden = !r || nav.active;
-    els.navBtn.classList.toggle("is-active", nav.active);
-    els.navBtn.textContent = nav.active ? "■ Stop" : "▶ Drive";
-    els.navProgress.hidden = !nav.active;
 
     const on = state.voiceOn;
     els.voiceBtn.setAttribute("aria-pressed", on ? "true" : "false");
@@ -1258,179 +1243,6 @@
     syncRouteWatch();
   }
 
-  // ---------- Driving mode: keep the screen awake for spoken hazard alerts ----------
-  async function acquireWakeLock() {
-    if (!("wakeLock" in navigator) || !navigator.wakeLock?.request) return false;
-    try {
-      const lock = await navigator.wakeLock.request("screen");
-      nav.wakeLock = lock;
-      if (lock && typeof lock.addEventListener === "function") {
-        lock.addEventListener("release", () => {
-          if (nav.wakeLock === lock) nav.wakeLock = null;
-        });
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  async function releaseWakeLock() {
-    const lock = nav.wakeLock;
-    nav.wakeLock = null;
-    try {
-      if (lock && typeof lock.release === "function") await lock.release();
-    } catch {
-      /* already released */
-    }
-  }
-
-    function updateNavProgress(lat, lng) {
-    const r = state.route;
-    if (!r || !els.navProgress) return;
-    const here = projectOnRoute(r.geometry, lat, lng);
-    if (!here) return;
-    const res = RH.computeNavProgress(r, here, nav.mode);
-    if (!res) return;
-    els.navProgress.textContent = res.text;
-    els.navProgress.hidden = false;
-    if (nav.active && res.remainingM < 30) {
-      arriveNavigation();
-    }
-    // When the user deviates from the route, immediately re-route from
-    // their current position to the destination.
-    if (nav.active && res.offRoute && !nav.rerouting) {
-      const now = Date.now();
-      if (!nav.lastRerouteAt || now - nav.lastRerouteAt > 15000) {
-        nav.rerouting = true;
-        nav.lastRerouteAt = now;
-        state.from = { lat, lng, isMe: true };
-        try { els.navProgress.textContent = "Finding a new route…"; } catch {}
-        toast("You left the route. Finding a new route.");
-        findRoute({ silent: false }).catch(() => {});
-      }
-    }
-  }
-
-  // Dead reckoning: when GPS is choppy, estimate position from the last fix,
-  // speed, and heading/direction, and keep progress updated.
-  function startDeadReckon() {
-    if (nav.deadReckonTimer) return;
-    nav.deadReckonTimer = setInterval(() => {
-      if (!nav.active || !nav.lastFix || !nav.lastRealFixTime) return;
-      const sinceReal = (Date.now() - nav.lastRealFixTime) / 1000;
-      if (RH.deadReckonExpired(sinceReal)) {
-        // Stop guessing after 30 s without a real fix.
-        stopDeadReckon();
-        nav.deadReckoning = false;
-        setEstimatedMarker(false);
-        toast("GPS signal lost. Position no longer updated.");
-        return;
-      }
-      if (sinceReal < 6) return; // GPS is fresh enough, no need to estimate
-      const age = (Date.now() - nav.lastFix.time) / 1000;
-      if (!(age > 0)) return;
-      const est = RH.estimatePosition(
-        nav.lastFix.lat,
-        nav.lastFix.lng,
-        nav.lastFix.speed,
-        nav.lastFix.heading,
-        age
-      );
-      if (!est) return;
-      // update lastFix time so we chain estimates
-      nav.lastFix = { ...nav.lastFix, lat: est.lat, lng: est.lng, time: Date.now() };
-      nav.deadReckoning = true;
-      setEstimatedMarker(true);
-      setYouMarker(est.lat, est.lng);
-      try { map.panTo([est.lat, est.lng], { animate: false }); } catch {}
-      updateNavProgress(est.lat, est.lng);
-      // Label the readout so the user knows this is a guess.
-      try {
-        if (els.navProgress && !els.navProgress.hidden) {
-          if (!els.navProgress.textContent.includes("(estimated)")) {
-            els.navProgress.textContent += " (estimated)";
-          }
-        }
-      } catch {}
-    }, 2000);
-  }
-
-  function stopDeadReckon() {
-    if (nav.deadReckonTimer) {
-      clearInterval(nav.deadReckonTimer);
-      nav.deadReckonTimer = null;
-    }
-  }
-
-  function startNavigation(mode) {
-    mode = mode || "drive";
-    if (!state.route) {
-      toast(t("toast.routeFirst"));
-      return;
-    }
-    if (!("geolocation" in navigator)) {
-      toast(t("toast.noLocation"));
-      return;
-    }
-    nav.active = true;
-    nav.mode = mode;
-    els.navBtn.hidden = false;
-    els.walkBtn.hidden = true;
-    els.navBtn.classList.add("is-active");
-    els.navBtn.textContent = "■ Stop";
-    els.navProgress.hidden = false;
-    syncRouteWatch();
-    startDeadReckon();
-    acquireWakeLock().then((ok) => {
-      if (!ok && nav.active) {
-        toast(
-          (mode === "walk" ? "Walking" : "Driving") +
-            " mode started. This browser cannot keep the screen on. Set a longer screen timeout."
-        );
-      }
-    });
-
-    toast(mode === "walk" ? t("toast.walkStart") : t("toast.driveStart"));
-  }
-
-  function arriveNavigation() {
-    if (!nav.active) return;
-    const wasWalk = nav.mode === "walk";
-    nav.active = false;
-    nav.mode = "drive";
-    stopDeadReckon();
-    nav.lastFix = null;
-    nav.lastRealFixTime = null;
-    nav.deadReckoning = false;
-    setEstimatedMarker(false);
-    state.pendingRoute = null;
-    releaseWakeLock();
-    els.navBtn.classList.remove("is-active");
-    els.navProgress.hidden = true;
-    syncRouteWatch();
-    if (state.route) syncRouteVoice();
-    toast("You have arrived.");
-  }
-
-  function stopNavigation() {
-    if (!nav.active) return;
-    const wasWalk = nav.mode === "walk";
-    nav.active = false;
-    nav.mode = "drive";
-    stopDeadReckon();
-    nav.lastFix = null;
-    nav.lastRealFixTime = null;
-    nav.deadReckoning = false;
-    setEstimatedMarker(false);
-    state.pendingRoute = null;
-    releaseWakeLock();
-    els.navBtn.classList.remove("is-active");
-    els.navProgress.hidden = true;
-    syncRouteWatch();
-    if (state.route) syncRouteVoice();
-    toast(wasWalk ? t("toast.walkStop") : t("toast.driveStop"));
-  }
 
   function renderRouteResult() {
     const box = els.routeResult;
@@ -1552,6 +1364,45 @@
       box.append(ol);
     }
 
+    // Show other route options, including toll roads (only when online planning is active).
+    if (!state.lowSignal && Array.isArray(state.alternatives) && state.alternatives.length) {
+      const RA = (typeof window !== "undefined" && window.RouteAlternatives) ? window.RouteAlternatives : null;
+      if (RA) {
+        RA.renderAlternatives(box, state.alternatives, (alt) => {
+          state.route = alt;
+          state.alternatives = state.alternatives.filter((x) => x !== alt);
+          syncRouteUI();
+        });
+      }
+    }
+
+    // Open the route in an external maps app.
+    if (r.from && r.to) {
+      const openMaps = document.createElement("a");
+      openMaps.className = "btn btn-ghost route-open-maps";
+      openMaps.textContent = "Open in Maps";
+      openMaps.href = `https://www.google.com/maps/dir/?api=1&origin=${r.from.lat},${r.from.lng}&destination=${r.to.lat},${r.to.lng}`;
+      openMaps.target = "_blank";
+      openMaps.rel = "noopener";
+      box.append(openMaps);
+    }
+
+    // Share this route by link.
+    if (r.from && r.to) {
+      const shareBtn = makeEl("button", "btn btn-ghost route-open-maps", "Share route");
+      shareBtn.type = "button";
+      shareBtn.addEventListener("click", () => {
+        const url = `${location.origin}/?lat=${r.from.lat}&lng=${r.from.lng}&focus=route:${r.to.lat},${r.to.lng}`;
+        if (navigator.share) {
+          navigator.share({ title: "Route", url }).catch(() => {});
+        } else {
+          copyText(url);
+          toast("Link copied.");
+        }
+      });
+      box.append(shareBtn);
+    }
+
     if (state.pendingRoute) {
       const offer = makeEl("div", "route-switch-offer");
       const msg = makeEl(
@@ -1585,22 +1436,12 @@
       from: state.from,
       to: state.to,
       route: state.route,
+      alternatives: state.alternatives,
       savedAt: state.routeSavedAt,
     };
     persistCache();
     syncRouteUI();
-    if (nav.active) navAdoptRoute(state.route, { fresh: true, first: false });
     toast("Switched to the faster route.");
-  }
-
-  function navAdoptRoute(route, options) {
-    // Adopt a new route while navigation is active.
-    if (!nav.active || !route) return;
-    try {
-      if (routeVoice.lastLat != null && routeVoice.lastLng != null) {
-        updateNavProgress(routeVoice.lastLat, routeVoice.lastLng);
-      }
-    } catch {}
   }
 
   function clearRouteRefresh() {
@@ -1631,6 +1472,7 @@
   }
 
   async function findRoute(options = {}) {
+    if (!options.silent) track("route");
     if (!state.from || !state.to) return;
     const silent = Boolean(options.silent);
     if (!silent) state.pendingRoute = null;
@@ -1638,17 +1480,13 @@
     if (state.lowSignal && !force) {
       if (!silent) {
         if (state.route) {
-                     toast(t("toast.lowSignalRoute"));
+          // Keep the saved route visible; do not show a stale toast.
+          state.routeError = null;
         } else {
           state.routeError =
-            "Low-signal mode is on. Turn it off or tap Update now to find a route.";
-          syncRouteUI();
+            "Low-signal mode is on. Turn it off or tap Update now to plan a route.";
         }
-      }
-      if (nav.active && nav.rerouting) {
-        nav.rerouting = false;
-        try { els.navProgress.textContent = "Low-signal mode is on"; } catch {}
-        toast("Low-signal mode is on. Turn it off to find a new route.");
+        syncRouteUI();
       }
       scheduleRouteRefresh();
       updateStaleBar();
@@ -1694,6 +1532,7 @@
         } else {
           state.pendingRoute = null;
           state.route = newRoute;
+          state.alternatives = Array.isArray(data.alternatives) ? data.alternatives : [];
           state.routeError = null;
           state.routeSavedAt = Date.now();
           const remainingHazards = Array.isArray(newRoute.remaining) ? newRoute.remaining.length : 0;
@@ -1705,6 +1544,7 @@
             from: state.from,
             to: state.to,
             route: data.route,
+            alternatives: state.alternatives,
             savedAt: state.routeSavedAt,
           };
           persistCache();
@@ -1726,25 +1566,7 @@
       if (seq === state.routeSeq) {
         state.routeLoading = false;
         syncRouteUI({ keepView: silent && Boolean(state.route) });
-        if (nav.active) {
-          if (state.route) {
-            const wasReroute = nav.rerouting;
-            nav.rerouting = false;
-            navAdoptRoute(state.route, {
-              fresh: wasReroute || !silent,
-              first: false,
-            });
-          } else if (!silent) {
-            nav.rerouting = false;
-            try { els.navProgress.textContent = "Could not find a new route."; } catch {}
-            toast(
-              state.lowSignal
-                ? "Low-signal mode is on. Turn it off to find a new route."
-                : "Could not find a new route. We will try again when you move."
-            );
-          }
-        }
-        if (!silent && state.route && isNarrow() && !els.tabReports.hidden && !nav.active) {
+        if (!silent && state.route && isNarrow() && !els.tabReports.hidden) {
           els.routeCard.scrollIntoView({ behavior: "smooth", block: "start" });
         }
         scheduleRouteRefresh();
@@ -1952,6 +1774,7 @@
       state.from = saved.route.from;
       state.to = saved.route.to;
       state.route = saved.route.route;
+      state.alternatives = Array.isArray(saved.route.alternatives) ? saved.route.alternatives : [];
       state.routeSavedAt = saved.route.savedAt || null;
     }
     const ss = saved.summary;
@@ -2034,12 +1857,42 @@
       return "sent";
     } catch (err) {
       console.error(err);
-             toast(t("toast.sendFail"));
+      // Queue the report so it can be sent when the connection returns.
+      try {
+        const key = "local-danger-report-queue";
+        const q = JSON.parse(localStorage.getItem(key) || "[]");
+        q.push({ type, lat: pos ? pos.lat : state.lat, lng: pos ? pos.lng : state.lng, clientId: state.clientId, at: Date.now() });
+        localStorage.setItem(key, JSON.stringify(q));
+        toast("Saved. Will send when you are online.");
+      } catch {
+        toast(t("toast.sendFail"));
+      }
       return "error";
     } finally {
       state.pending.delete(type);
       if (state.summary) render();
     }
+  }
+
+  async function drainReportQueue() {
+    let q;
+    try { q = JSON.parse(localStorage.getItem("local-danger-report-queue") || "[]"); } catch { q = []; }
+    if (!Array.isArray(q) || q.length === 0) return;
+    const remaining = [];
+    for (const item of q) {
+      try {
+        const res = await fetch("/api/reports", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(item),
+        });
+        if (!res.ok) remaining.push(item);
+      } catch {
+        remaining.push(item);
+      }
+    }
+    try { localStorage.setItem("local-danger-report-queue", JSON.stringify(remaining)); } catch {}
+    if (remaining.length < q.length) toast("Queued reports sent.");
   }
 
   async function vote(id, kind) {
@@ -2119,6 +1972,28 @@
     els.sosCallBtn.textContent = `Call ${em.number}`;
     els.sosTextBtn.href = `sms:${em.number}?body=${encodeURIComponent(msg)}`;
     els.sosTextBtn.textContent = `Text ${em.number}`;
+    // Trusted contacts: offer a text link for each saved contact.
+    if (els.sosTrusted) {
+      const TC = window.TrustedContacts;
+      const contacts = TC ? TC.load() : [];
+      els.sosTrusted.replaceChildren();
+      if (contacts.length) {
+        els.sosTrusted.hidden = false;
+        const label = document.createElement("div");
+        label.className = "sos-trusted-label";
+        label.textContent = "Text trusted contacts:";
+        els.sosTrusted.append(label);
+        for (const c of contacts) {
+          const a = document.createElement("a");
+          a.className = "btn btn-ghost sos-trusted-btn";
+          a.textContent = c.name;
+          a.href = TC.smsUrl(c, msg);
+          els.sosTrusted.append(a);
+        }
+      } else {
+        els.sosTrusted.hidden = true;
+      }
+    }
   }
 
   async function startSos() {
@@ -2500,6 +2375,37 @@
     els.driveSheet.hidden = true;
   }
 
+  const drivingMode = (window.DrivingMode && window.DrivingMode.createDrivingMode)
+    ? window.DrivingMode.createDrivingMode({ els, state, syncRouteVoice, document })
+    : { open: function () {}, close: function () {}, toggleVoice: function () {}, isOpen: function () { return false; } };
+  function openDrivingMode() {
+    drivingMode.open();
+    if (els.driveModeTurns) {
+      els.driveModeTurns.replaceChildren();
+      const r = state.route;
+      const steps = (r && Array.isArray(r.steps)) ? r.steps : [];
+      if (steps.length) {
+        const h = document.createElement("div");
+        h.className = "drive-mode-turn-title";
+        h.textContent = `Next: ${steps[0].text || ""}`;
+        els.driveModeTurns.append(h);
+        for (let i = 0; i < steps.length; i++) {
+          const s = steps[i];
+          const row = document.createElement("div");
+          row.className = "drive-mode-turn";
+          row.textContent = `${i + 1}. ${s.text || ""}${s.distanceM ? " · " + fmtDistance(s.distanceM) : ""}`;
+          els.driveModeTurns.append(row);
+        }
+      } else {
+        const p = document.createElement("p");
+        p.className = "drive-mode-turn-empty";
+        p.textContent = "No route planned yet.";
+        els.driveModeTurns.append(p);
+      }
+    }
+  }
+  const closeDrivingMode = drivingMode.close;
+
   function startListening() {
     if (!SpeechRecognition || state.driveBusy) return;
     if (driveRec) {
@@ -2560,6 +2466,7 @@
   }
 
   async function sendQuick(type) {
+    track("report");
     const meta = TYPES[type];
     if (!meta || state.driveBusy) return;
     state.driveBusy = true;
@@ -2590,6 +2497,87 @@
     } finally {
       state.driveBusy = false;
     }
+  }
+
+  // ---------- Command automation ----------
+  let cmdRec = null;
+
+  async function geocodePlace(q) {
+    const query = String(q || "").trim();
+    if (query.length < 2) return null;
+    const params = new URLSearchParams({ q: query });
+    if (state.located) {
+      params.set("lat", String(state.lat));
+      params.set("lng", String(state.lng));
+    } else if (map.getZoom() >= 5) {
+      const c = map.getCenter();
+      params.set("lat", String(c.lat));
+      params.set("lng", String(c.lng));
+    }
+    try {
+      const res = await fetch(`/api/geocode?${params.toString()}`, { headers: { accept: "application/json" } });
+      const data = await res.json().catch(() => ({}));
+      const item = Array.isArray(data.results) ? data.results[0] : null;
+      if (!item) return null;
+      return { lat: item.lat, lng: item.lng, label: placeDisplay(item) };
+    } catch {
+      return null;
+    }
+  }
+
+  const CMD_HELP = "Commands: show map/sos/reports/options; zoom in/out; use my location; clear route; report flood/traffic/accident/roadworks/road closed/hazard; find route from A to B; route to B; call emergency; help.";
+
+  const cmdRunner = (window.CommandRunner && window.CommandRunner.createCommandRunner)
+    ? window.CommandRunner.createCommandRunner({
+        els, state, map, TYPES, CMD_HELP, showTab, speak,
+        geocodePlace, setFrom, setTo, findRoute, sendQuick,
+        openDriveSheet, useMyArea, cache, persistCache, syncRouteUI
+      })
+    : { runCommand: async function () { return "Command module not loaded."; } };
+  const runCommand = cmdRunner.runCommand;
+
+  function startCmdListening() {
+    if (!SpeechRecognition) {
+      const msg = "Voice is not supported on this browser.";
+      if (els.cmdStatus) els.cmdStatus.textContent = msg;
+      toast(msg);
+      return;
+    }
+    if (cmdRec) {
+      try { cmdRec.stop(); } catch {}
+      return;
+    }
+    const rec = new SpeechRecognition();
+    cmdRec = rec;
+    rec.lang = navigator.language || "en-PH";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    if (els.cmdMicBtn) els.cmdMicBtn.textContent = "Listening…";
+    if (els.mapCmdBtn) els.mapCmdBtn.textContent = "…";
+    if (els.driveModeMic) { els.driveModeMic.textContent = "Listening…"; els.driveModeMic.classList.add("listening"); }
+    rec.onresult = (e) => {
+      let text = "";
+      for (let i = 0; i < e.results.length; i++) text += ` ${e.results[i][0].transcript}`;
+      text = text.trim();
+      if (els.cmdStatus) els.cmdStatus.textContent = `Heard: "${text}"`;
+      if (state.drivingMode && els.driveModeHeard) els.driveModeHeard.textContent = `Heard: "${text}"`;
+      const last = e.results[e.results.length - 1];
+      if (last && last.isFinal) runCommand(text);
+    };
+    rec.onerror = (e) => {
+      if (e.error !== "aborted") {
+        const msg = "Voice did not work. Try again.";
+        if (els.cmdStatus) els.cmdStatus.textContent = msg;
+      }
+    };
+    rec.onend = () => {
+      cmdRec = null;
+      if (els.cmdMicBtn) els.cmdMicBtn.textContent = "🎤 Speak";
+      if (els.mapCmdBtn) els.mapCmdBtn.textContent = "🎤";
+      if (els.driveModeMic) { els.driveModeMic.textContent = "🎤 Speak command"; els.driveModeMic.classList.remove("listening"); }
+    };
+    try { rec.start(); } catch { cmdRec = null; }
   }
 
   // ---------- Rendering ----------
@@ -2901,12 +2889,14 @@
     dot.style.background = meta.color;
     title.append(dot, document.createTextNode(travel ? meta.name : `${meta.name} problem`));
 
+    const expiresMs = (r.createdAt || 0) + 3 * 60 * 60 * 1000 - Date.now();
+    const expiresText = expiresMs > 0 ? ` · expires in ${Math.max(1, Math.round(expiresMs / 3600000))}h` : "";
     const metaEl = makeEl(
       "div",
       "popup-meta",
       r.mine
-        ? `You reported ${ago(r.createdAt)}`
-        : `Reported ${ago(r.createdAt)} · ${r.distanceKm} km away`
+        ? `You reported ${ago(r.createdAt)}${expiresText}`
+        : `Reported ${ago(r.createdAt)} · ${r.distanceKm} km away${expiresText}`
     );
 
     wrap.append(title, metaEl);
@@ -3018,6 +3008,17 @@
       btn.addEventListener("click", () => toggleMapFilter(key));
       els.mapFilter.append(btn);
     }
+    // Traffic lights toggle.
+    const tlBtn = makeEl("button", "map-filter-btn map-layer-btn");
+    tlBtn.type = "button";
+    tlBtn.dataset.layer = "trafficLights";
+    tlBtn.style.setProperty("--u", "#f59e0b");
+    tlBtn.setAttribute("aria-pressed", "false");
+    const dot = makeEl("span", "map-filter-dot");
+    dot.style.background = "#f59e0b";
+    tlBtn.append(dot, document.createTextNode("Traffic lights"));
+    tlBtn.addEventListener("click", () => toggleTrafficLights());
+    els.mapFilter.append(tlBtn);
   }
 
   function toggleMapFilter(key) {
@@ -3111,6 +3112,47 @@
       btn.setAttribute("aria-pressed", "false");
     }
     refreshMapHint();
+  }
+
+  function updateTrafficLightButton() {
+    const btn = els.mapFilter && els.mapFilter.querySelector('.map-layer-btn[data-layer="trafficLights"]');
+    if (btn) btn.setAttribute("aria-pressed", state.trafficLightsOn ? "true" : "false");
+  }
+
+  function clearTrafficLights() {
+    for (const m of state.trafficLightMarkers) {
+      try { map.removeLayer(m); } catch {}
+    }
+    state.trafficLightMarkers = [];
+  }
+
+  async function loadTrafficLights() {
+    if (!state.trafficLightsOn) return;
+    const b = map.getBounds();
+    const q = `[out:json][timeout:10];node["highway"="traffic_signals"](${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()});out;`;
+    try {
+      const res = await fetch("https://overpass-api.de/api/interpreter", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "data=" + encodeURIComponent(q),
+      });
+      const data = await res.json();
+      clearTrafficLights();
+      for (const el of data.elements || []) {
+        const m = L.circleMarker([el.lat, el.lon], { radius: 4, color: "#f59e0b", fillColor: "#f59e0b", fillOpacity: 0.9 });
+        m.addTo(map);
+        state.trafficLightMarkers.push(m);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function toggleTrafficLights() {
+    state.trafficLightsOn = !state.trafficLightsOn;
+    updateTrafficLightButton();
+    if (state.trafficLightsOn) loadTrafficLights();
+    else clearTrafficLights();
   }
 
   function renderMarkers(reports, official) {
@@ -3669,6 +3711,16 @@
   els.driveBtn.addEventListener("click", openDriveSheet);
   els.driveClose.addEventListener("click", closeDriveSheet);
   els.driveMic.addEventListener("click", startListening);
+  if (els.driveModeOpenBtn) els.driveModeOpenBtn.addEventListener("click", openDrivingMode);
+  if (els.mapDriveBtn) els.mapDriveBtn.addEventListener("click", openDrivingMode);
+  if (els.driveModeMic) els.driveModeMic.addEventListener("click", () => { startCmdListening(); });
+  if (els.driveModeReport) els.driveModeReport.addEventListener("click", openDriveSheet);
+  if (els.driveModeVoiceAlerts) els.driveModeVoiceAlerts.addEventListener("click", () => drivingMode.toggleVoice());
+  if (els.driveModeStop) els.driveModeStop.addEventListener("click", closeDrivingMode);
+  if (els.cmdRunBtn) els.cmdRunBtn.addEventListener("click", () => { runCommand(els.cmdInput.value); });
+  if (els.cmdInput) els.cmdInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runCommand(els.cmdInput.value); } });
+  if (els.cmdMicBtn) els.cmdMicBtn.addEventListener("click", startCmdListening);
+  if (els.mapCmdBtn) els.mapCmdBtn.addEventListener("click", startCmdListening);
   els.driveTypes.addEventListener("click", (e) => {
     const btn = e.target.closest(".drive-type-btn");
     if (!btn) return;
@@ -3684,16 +3736,6 @@
     state.voiceOn = !state.voiceOn;
     syncRouteVoice();
   });
-  els.navBtn.addEventListener("click", () => {
-    if (nav.active) stopNavigation();
-    else startNavigation("drive");
-  });
-  if (els.walkBtn) {
-    els.walkBtn.addEventListener("click", () => {
-      if (nav.active) stopNavigation();
-      else startNavigation("walk");
-    });
-  }
   els.lowSignalBtn.addEventListener("click", () => setLowSignal(!state.lowSignal));
   if (els.darkModeBtn) {
     els.darkModeBtn.addEventListener("click", () =>
@@ -3827,6 +3869,125 @@
   }
   window.syncBottomPanel = syncBottomPanel;
   renderMyReports();
+  function renderTrustedContacts() {
+    const TC = window.TrustedContacts;
+    if (!TC || !els.trustedList) return;
+    els.trustedList.replaceChildren();
+    const list = TC.load();
+    list.forEach((c, i) => {
+      const li = document.createElement("li");
+      li.className = "trusted-item";
+      const span = document.createElement("span");
+      span.textContent = `${c.name} · ${c.phone}`;
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "mini-btn";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => {
+        if (els.trustedName) els.trustedName.value = c.name;
+        if (els.trustedPhone) els.trustedPhone.value = c.phone;
+        if (els.trustedForm) els.trustedForm.dataset.editing = String(i);
+        const submitBtn = els.trustedForm?.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.textContent = "Save";
+      });
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mini-btn";
+      btn.textContent = "Remove";
+      btn.addEventListener("click", () => { TC.remove(i); renderTrustedContacts(); });
+      li.append(span, editBtn, btn);
+      els.trustedList.append(li);
+    });
+  }
+  renderTrustedContacts();
+  if (els.trustedForm) {
+    els.trustedForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const TC = window.TrustedContacts;
+      if (!TC) return;
+      const name = els.trustedName?.value?.trim() || "";
+      const phone = els.trustedPhone?.value?.trim() || "";
+      const editing = els.trustedForm?.dataset.editing;
+      let res;
+      if (editing) {
+        res = TC.edit(Number(editing), { name, phone });
+      } else {
+        res = TC.add({ name, phone });
+      }
+      if (!res.ok) { toast("Enter a name and phone number."); return; }
+      if (els.trustedName) els.trustedName.value = "";
+      if (els.trustedPhone) els.trustedPhone.value = "";
+      if (els.trustedForm) delete els.trustedForm.dataset.editing;
+      const submitBtn = els.trustedForm?.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.textContent = "Add";
+      renderTrustedContacts();
+      toast(editing ? "Contact updated." : "Contact added.");
+    });
+  }
+
+  // Encrypted backup of trusted contacts.
+  async function deriveKey(passphrase, salt) {
+    const enc = new TextEncoder();
+    const base = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
+      base,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+  async function exportTrustedEncrypted() {
+    const TC = window.TrustedContacts;
+    if (!TC) return;
+    const pass = prompt("Passphrase to encrypt your contacts:");
+    if (!pass) return;
+    const data = JSON.stringify(TC.load());
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(pass, salt);
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(data));
+    const blob = new Blob([salt, iv, new Uint8Array(ct)], { type: "application/octet-stream" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "trusted-contacts.enc";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast("Encrypted backup downloaded.");
+  }
+  async function importTrustedEncrypted() {
+    const TC = window.TrustedContacts;
+    if (!TC) return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "*/*";
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const pass = prompt("Passphrase to decrypt the backup:");
+      if (!pass) return;
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const salt = buf.slice(0, 16);
+        const iv = buf.slice(16, 28);
+        const ct = buf.slice(28);
+        const key = await deriveKey(pass, salt);
+        const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+        const contacts = JSON.parse(new TextDecoder().decode(pt));
+        if (!Array.isArray(contacts)) throw new Error("bad data");
+        // Replace stored contacts.
+        try { localStorage.setItem("local-danger-trusted-contacts", JSON.stringify(contacts)); } catch {}
+        renderTrustedContacts();
+        toast("Contacts imported.");
+      } catch (e) {
+        console.error(e);
+        toast("Could not decrypt or read the file.");
+      }
+    };
+    input.click();
+  }
+  if (els.trustedExportBtn) els.trustedExportBtn.addEventListener("click", exportTrustedEncrypted);
+  if (els.trustedImportBtn) els.trustedImportBtn.addEventListener("click", importTrustedEncrypted);
   const mapFloatToggle = document.getElementById("mapFloatToggle");
   const mapFloatBody = document.getElementById("mapFloatBody");
   const mapFloat = document.getElementById("mapFloat");
@@ -3900,7 +4061,6 @@
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.located) loadSummary();
-    if (!document.hidden && nav.active && !nav.wakeLock) acquireWakeLock();
     updateStaleBar();
   });
   function reportClientError(message, stack) {
@@ -3924,6 +4084,7 @@
     updateStaleBar();
     autoLowSignalCheck();
     if (!state.lowSignal && state.located) loadSummary();
+    drainReportQueue();
   });
   const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
   if (conn && typeof conn.addEventListener === "function") {

@@ -36,14 +36,6 @@
   }
 
 
-  function bearing(lat1, lng1, lat2, lng2) {
-    const toRad=(d)=>(d*Math.PI)/180;
-    const y=Math.sin(toRad(lng2-lng1))*Math.cos(toRad(lat2));
-    const x=Math.cos(toRad(lat1))*Math.sin(toRad(lat2))-Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lng2-lng1));
-    const brng=Math.atan2(y,x)*180/Math.PI;
-    return (brng+360)%360;
-  }
-
   function projectOnRoute(geometry, lat, lng) {
     if (!Array.isArray(geometry) || geometry.length < 2) return null;
     const kx = 111320 * Math.cos((lat * Math.PI) / 180);
@@ -168,45 +160,6 @@
   }
 
 
-  function computeNavProgress(route, here, mode) {
-    if (!route || !here) return null;
-    const totalM = (route.distanceKm || 0) * 1000;
-    const remainingM = Math.max(0, totalM - here.alongM);
-    const remainingKm = (remainingM / 1000).toFixed(1);
-    const speedKmh = mode === "walk" ? 5 : 35;
-    const remainingMin = Math.max(1, Math.round((remainingM / 1000 / speedKmh) * 60));
-    const offRoute = here.offM > 80;
-    const icon = mode === "walk" ? "🚶 " : "🚗 ";
-    const text =
-      icon + `${remainingKm} km left · ~${remainingMin} min` + (offRoute ? " · off route" : "");
-    return { remainingM, remainingKm, remainingMin, offRoute, text };
-  }
-
-
-  function estimatePosition(lat, lng, speedMps, headingDeg, elapsedSec) {
-    if (lat == null || lng == null) return null;
-    const speed = Number.isFinite(speedMps) && speedMps > 0 ? speedMps : 0;
-    const heading = Number.isFinite(headingDeg) ? headingDeg : null;
-    if (speed <= 0 || heading == null || !(elapsedSec > 0)) {
-      return { lat, lng };
-    }
-    const distanceM = speed * elapsedSec;
-    const R = 6371000;
-    const toRad = (d) => (d * Math.PI) / 180;
-    const brng = toRad(heading);
-    const lat1 = toRad(lat);
-    const lng1 = toRad(lng);
-    const angDist = distanceM / R;
-    const lat2 = Math.asin(Math.sin(lat1) * Math.cos(angDist) + Math.cos(lat1) * Math.sin(angDist) * Math.cos(brng));
-    const lng2 = lng1 + Math.atan2(Math.sin(brng) * Math.sin(angDist) * Math.cos(lat1), Math.cos(angDist) - Math.sin(lat1) * Math.sin(lat2));
-    return { lat: (lat2 * 180) / Math.PI, lng: (lng2 * 180) / Math.PI };
-  }
-
-
-  function deadReckonExpired(sinceRealSec) {
-    return (Number(sinceRealSec) || 0) > 30;
-  }
-
   function isBetterRoute(current, candidate) {
     if (!current || !candidate) return false;
     const shorter =
@@ -230,10 +183,6 @@
     selectHazardsToAnnounce,
     sameRoute,
     spokenDistance,
-    bearing,
-    computeNavProgress,
-    estimatePosition,
-    deadReckonExpired,
     isBetterRoute,
   };
 

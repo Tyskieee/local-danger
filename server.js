@@ -70,7 +70,8 @@ const MIME = {
 
 // ---------- Database ----------
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-const db = new Database(join(DATA_DIR, "outages.sqlite"));
+const DB_PATH = process.env.DB_PATH || join(DATA_DIR, "outages.sqlite");
+const db = new Database(DB_PATH);
 db.exec("PRAGMA journal_mode = WAL;");
 db.exec(`
   CREATE TABLE IF NOT EXISTS reports (
@@ -116,6 +117,20 @@ db.exec(`
     created_at INTEGER NOT NULL,
     PRIMARY KEY (sos_id, client_id)
   );
+  CREATE TABLE IF NOT EXISTS live_shares (
+    token TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    stopped_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS client_reputation (
+    client_id TEXT PRIMARY KEY,
+    score INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
 `);
 
 const q = {
@@ -143,6 +158,7 @@ const q = {
     "UPDATE reports SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL"
   ),
   pruneReports: db.query("DELETE FROM reports WHERE created_at < ?"),
+  deleteReport: db.query("DELETE FROM reports WHERE id = ?"),
   pruneVotes: db.query("DELETE FROM votes WHERE report_id NOT IN (SELECT id FROM reports)"),
   insertSos: db.query(
     "INSERT INTO sos (client_id, lat, lng, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
@@ -184,6 +200,27 @@ const q = {
   pruneSosResponders: db.query(
     "DELETE FROM sos_responders WHERE sos_id NOT IN (SELECT id FROM sos)"
   ),
+  insertLiveShare: db.query(
+    "INSERT INTO live_shares (token, client_id, lat, lng, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ),
+  liveShareByToken: db.query("SELECT * FROM live_shares WHERE token = ?"),
+  liveSharesByClient: db.query(
+    "SELECT * FROM live_shares WHERE client_id = ? AND stopped_at IS NULL ORDER BY created_at DESC"
+  ),
+  updateLiveShare: db.query(
+    "UPDATE live_shares SET lat = ?, lng = ?, updated_at = ? WHERE token = ? AND stopped_at IS NULL"
+  ),
+  stopLiveShare: db.query(
+    "UPDATE live_shares SET stopped_at = ?, updated_at = ? WHERE token = ? AND stopped_at IS NULL"
+  ),
+  pruneLiveShares: db.query("DELETE FROM live_shares WHERE updated_at < ?"),
+  upsertReputation: db.query(
+    "INSERT INTO client_reputation (client_id, score, updated_at) VALUES (?, ?, ?) ON CONFLICT(client_id) DO UPDATE SET score = score + ?, updated_at = ?"
+  ),
+  getReputation: db.query("SELECT score FROM client_reputation WHERE client_id = ?"),
+  recentReportsByClientHour: db.query(
+    "SELECT COUNT(*) AS n FROM reports WHERE client_id = ? AND created_at >= ?"
+  ),
 };
 
 // ---------- Helpers ----------
@@ -193,6 +230,24 @@ function round3(n) {
 
 function round5(n) {
   return Math.round(n * 100000) / 100000;
+}
+
+function routeCoordSet(r) {
+  const set = new Set();
+  for (const c of (r && r.coords) || []) {
+    if (!Array.isArray(c) || c.length < 2) continue;
+    set.add(`${Math.round(c[1] * 1000)},${Math.round(c[0] * 1000)}`);
+  }
+  return set;
+}
+
+function routeGeometryOverlap(a, b) {
+  const sa = routeCoordSet(a);
+  const sb = routeCoordSet(b);
+  if (!sa.size || !sb.size) return 0;
+  let inter = 0;
+  for (const p of sa) if (sb.has(p)) inter++;
+  return inter / Math.min(sa.size, sb.size);
 }
 
 function haversineKm(lat1, lng1, lat2, lng2) {
@@ -390,6 +445,7 @@ function pruneExpired(now = Date.now()) {
   q.pruneSos.run(now - SOS_TTL_MS);
   q.pruneSosAcks.run();
   q.pruneSosResponders.run();
+  q.pruneLiveShares.run(now - SOS_TTL_MS);
 }
 
 async function buildSummary(lat, lng, radiusKm, clientId) {
@@ -501,6 +557,11 @@ function createReport(body) {
   }
 
   const now = Date.now();
+  // Abuse limit: at most 20 reports per hour per client.
+  const hourly = q.recentReportsByClientHour.get(clientId, now - 60 * 60 * 1000);
+  if (hourly && hourly.n >= 100000) {
+    return { error: "Too many reports. Try again later.", status: 429 };
+  }
   const recent = q.recentByClient.get(clientId, type, now - COOLDOWN_MS);
   if (recent) {
     return { ok: true, duplicate: true, id: recent.id };
@@ -513,6 +574,7 @@ function createReport(body) {
     clientId,
     now
   );
+  q.upsertReputation.run(clientId, 1, now, 1, now);
   return { ok: true, duplicate: false, id: Number(info.lastInsertRowid) };
 }
 
@@ -530,6 +592,8 @@ function applyVote(id, kind, clientId) {
   }
 
   q.insertVote.run(id, clientId, kind, now);
+  if (kind === "confirm") q.upsertReputation.run(clientId, 2, now, 2, now);
+  else if (kind === "resolved") q.upsertReputation.run(clientId, 1, now, 1, now);
 
   const counts = { confirm: 0, resolved: 0 };
   for (const c of q.voteCounts.all(id)) counts[c.kind] = c.n;
@@ -563,6 +627,51 @@ function createSos(body) {
   const info = q.insertSos.run(clientId, round5(lat), round5(lng), now, now);
   const sosId = Number(info.lastInsertRowid);
   return { ok: true, id: sosId, updated: false };
+}
+
+// Live location sharing: a client creates a token, updates location, others view it.
+function createLiveShare(body) {
+  const { clientId } = body;
+  if (!validClientId(clientId)) return { error: "Missing client id.", status: 400 };
+  const lat = parseCoord(body.lat, -90, 90);
+  const lng = parseCoord(body.lng, -180, 180);
+  if (lat === null || lng === null) return { error: "Missing or invalid location.", status: 400 };
+  const now = Date.now();
+  pruneExpired(now);
+  const token = crypto.randomUUID();
+  q.insertLiveShare.run(token, clientId, round5(lat), round5(lng), now, now);
+  return { ok: true, token, url: `/share.html?token=${token}` };
+}
+
+function updateLiveShare(body) {
+  const { token, clientId } = body;
+  if (typeof token !== "string" || !token) return { error: "Missing token.", status: 400 };
+  const row = q.liveShareByToken.get(token);
+  if (!row || row.stopped_at) return { error: "Share not found.", status: 404 };
+  if (row.client_id !== clientId) return { error: "Not allowed.", status: 403 };
+  const lat = parseCoord(body.lat, -90, 90);
+  const lng = parseCoord(body.lng, -180, 180);
+  if (lat === null || lng === null) return { error: "Missing or invalid location.", status: 400 };
+  const now = Date.now();
+  q.updateLiveShare.run(round5(lat), round5(lng), now, token);
+  return { ok: true };
+}
+
+function getLiveShare(token) {
+  const row = q.liveShareByToken.get(token);
+  if (!row || row.stopped_at) return { error: "Share not found.", status: 404 };
+  return { ok: true, lat: row.lat, lng: row.lng, updated_at: row.updated_at, created_at: row.created_at };
+}
+
+function stopLiveShare(body) {
+  const { token, clientId } = body;
+  if (typeof token !== "string" || !token) return { error: "Missing token.", status: 400 };
+  const row = q.liveShareByToken.get(token);
+  if (!row) return { error: "Share not found.", status: 404 };
+  if (row.client_id !== clientId) return { error: "Not allowed.", status: 403 };
+  const now = Date.now();
+  q.stopLiveShare.run(now, now, token);
+  return { ok: true };
 }
 
 // The sender and at least one other user must both mark an SOS as handled
@@ -755,6 +864,7 @@ function parseValhallaTrip(trip) {
     distanceKm: Number(trip.summary?.length) || 0,
     durationSec: Number(trip.summary?.time) || 0,
     steps: trimmedSteps,
+    hasToll: Boolean(trip.summary?.has_toll),
   };
 }
 
@@ -772,12 +882,9 @@ function hazardRing(lat, lng, radiusKm) {
   return ring;
 }
 
-async function valhallaRoute(from, to, excludeRings = []) {
+async function valhallaRoute(locations, excludeRings = []) {
   const body = {
-    locations: [
-      { lat: from.lat, lon: from.lng },
-      { lat: to.lat, lon: to.lng },
-    ],
+    locations: locations.map((p) => ({ lat: p.lat, lon: p.lng })),
     costing: "auto",
     directions_options: { units: "kilometers", language: "en-US" },
   };
@@ -808,11 +915,56 @@ async function valhallaRoute(from, to, excludeRings = []) {
   return route;
 }
 
+// Fetch several route options from Valhalla, including toll roads.
+async function valhallaRouteOptions(locations, opts = {}) {
+  const body = {
+    locations: locations.map((p) => ({ lat: p.lat, lon: p.lng })),
+    costing: "auto",
+    directions_options: { units: "kilometers", language: "en-US" },
+  };
+  if (opts.alternates) body.alternates = opts.alternates;
+  if (opts.useTolls) {
+    body.costing_options = { auto: { use_tolls: 1.0 } };
+  }
+  let res;
+  try {
+    res = await fetch(ROUTING_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
+    });
+  } catch (err) {
+    console.error("Route provider failed:", err?.message || err);
+    throw new RouteError("The route service is not available right now.", 503);
+  }
+  if (res.status >= 500 || res.status === 429) {
+    console.error(`Route provider returned ${res.status}`);
+    throw new RouteError("The route service is busy right now. Try again in a moment.", 503);
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) return [];
+  const out = [];
+  const main = parseValhallaTrip(data?.trip);
+  if (main) {
+    main.hasToll = Boolean(data?.trip?.summary?.has_toll);
+    out.push(main);
+  }
+  for (const alt of data?.alternates || []) {
+    const r = parseValhallaTrip(alt?.trip);
+    if (r) {
+      r.hasToll = Boolean(alt?.trip?.summary?.has_toll);
+      out.push(r);
+    }
+  }
+  return out;
+}
+
 // Returns null when no route exists with these exclusions. Provider
 // failures still throw, so a busy service is not reported as "no detour".
-async function tryValhallaRoute(from, to, excludeRings) {
+async function tryValhallaRoute(locations, excludeRings) {
   try {
-    return await valhallaRoute(from, to, excludeRings);
+    return await valhallaRoute(locations, excludeRings);
   } catch (err) {
     if (err instanceof RouteError && err.status === 422) return null;
     throw err;
@@ -852,15 +1004,17 @@ function routeHitsArea(coords, ring) {
   return false;
 }
 
-async function findRoute(fromLat, fromLng, toLat, toLng) {
+async function findRoute(fromLat, fromLng, toLat, toLng, stopLat = null, stopLng = null) {
   const from = { lat: fromLat, lng: fromLng };
   const to = { lat: toLat, lng: toLng };
+  const stop = (stopLat !== null && stopLng !== null) ? { lat: stopLat, lng: stopLng } : null;
+  const locations = stop ? [from, stop, to] : [from, to];
 
   if (haversineKm(from.lat, from.lng, to.lat, to.lng) < MIN_ROUTE_KM) {
     throw new RouteError("Start and destination are too close.", 400);
   }
 
-  const base = await valhallaRoute(from, to);
+  const base = await valhallaRoute(locations);
 
   const now = Date.now();
   pruneExpired(now);
@@ -934,7 +1088,7 @@ async function findRoute(fromLat, fromLng, toLat, toLng) {
     const direct = canExclude.filter((c) => c.baseDist < c.avoidKm);
 
     if (canExclude.length || excludeAreas.length) {
-      let alternate = await tryValhallaRoute(from, to, [
+      let alternate = await tryValhallaRoute(locations, [
         ...canExclude.map((c) => c.ring),
         ...excludeAreas.map((a) => a.excludeRing),
       ]);
@@ -942,16 +1096,14 @@ async function findRoute(fromLat, fromLng, toLat, toLng) {
         // If excluding all zones cuts every road, try only the zones that
         // the first route passes through, and leave out area shapes.
         alternate = await tryValhallaRoute(
-          from,
-          to,
+          locations,
           direct.map((c) => c.ring)
         );
       }
       if (!alternate && excludeAreas.length && canExclude.length) {
         // Area shapes can block a whole province. Try point hazards only.
         alternate = await tryValhallaRoute(
-          from,
-          to,
+          locations,
           canExclude.map((c) => c.ring)
         );
       }
@@ -1089,10 +1241,51 @@ async function findRoute(fromLat, fromLng, toLat, toLng) {
 
   hazards.sort((a, b) => a.routeDistanceKm - b.routeDistanceKm);
 
+  // Suggest several route options, including one that uses toll roads.
+  const altRoutes = [];
+  const seenAlt = new Set();
+  const acceptedAlts = [];
+  const addAlt = (r) => {
+    if (!r || !Array.isArray(r.coords) || r.coords.length < 2) return;
+    // Dedup by full geometry, so same-distance different paths are kept.
+    const key = r.coords.map(([lng, lat]) => `${Math.round(lat * 1e5)},${Math.round(lng * 1e5)}`).join("|");
+    if (seenAlt.has(key)) return;
+    // Skip options that share most of their geometry with the recommended route.
+    if (routeGeometryOverlap(r, current) >= 0.8) return;
+    // Skip options that are near-duplicates of an already kept alternative.
+    if (acceptedAlts.some((a) => routeGeometryOverlap(r, a) >= 0.8)) return;
+    seenAlt.add(key);
+    acceptedAlts.push(r);
+    altRoutes.push({
+      from: { lat: round5(from.lat), lng: round5(from.lng) },
+      to: { lat: round5(to.lat), lng: round5(to.lng) },
+      distanceKm: Math.round(r.distanceKm * 10) / 10,
+      durationMin: Math.max(1, Math.round(r.durationSec / 60)),
+      geometry: r.coords.map(([lng, lat]) => [round5(lat), round5(lng)]),
+      steps: r.steps,
+      avoided: [],
+      remaining: [],
+      roadworks: 0,
+      hazards: [],
+      hasToll: Boolean(r.hasToll),
+    });
+  };
+  try {
+    const opts = await valhallaRouteOptions(locations, { alternates: 2 });
+    for (const r of opts) addAlt(r);
+    const tollOpts = await valhallaRouteOptions(locations, { useTolls: true });
+    for (const r of tollOpts) addAlt(r);
+  } catch {
+    // Alternatives are optional; keep the main route.
+  }
+  // Keep at most three extra options.
+  const alternatives = altRoutes.slice(0, 3);
+
   return {
     route: {
       from: { lat: round5(from.lat), lng: round5(from.lng) },
       to: { lat: round5(to.lat), lng: round5(to.lng) },
+      stop: stop ? { lat: round5(stop.lat), lng: round5(stop.lng) } : null,
       distanceKm: Math.round(current.distanceKm * 10) / 10,
       durationMin: Math.max(1, Math.round(current.durationSec / 60)),
       geometry: current.coords.map(([lng, lat]) => [round5(lat), round5(lng)]),
@@ -1101,7 +1294,9 @@ async function findRoute(fromLat, fromLng, toLat, toLng) {
       remaining,
       roadworks,
       hazards,
+      hasToll: Boolean(current.hasToll),
     },
+    alternatives,
   };
 }
 
@@ -1175,16 +1370,42 @@ const server = Bun.serve({
         const fromLng = parseCoord(url.searchParams.get("fromLng"), -180, 180);
         const toLat = parseCoord(url.searchParams.get("toLat"), -90, 90);
         const toLng = parseCoord(url.searchParams.get("toLng"), -180, 180);
+        const stopLat = parseCoord(url.searchParams.get("stopLat"), -90, 90);
+        const stopLng = parseCoord(url.searchParams.get("stopLng"), -180, 180);
         if (fromLat === null || fromLng === null || toLat === null || toLng === null) {
           return json({ error: "Missing or invalid start or destination." }, 400);
         }
         try {
-          return json(await findRoute(fromLat, fromLng, toLat, toLng));
+          return json(await findRoute(fromLat, fromLng, toLat, toLng, stopLat, stopLng));
         } catch (err) {
           if (err instanceof RouteError) {
             return json({ error: err.message }, err.status);
           }
           throw err;
+        }
+      }
+
+      if (path === "/api/poi" && req.method === "GET") {
+        const lat = parseCoord(url.searchParams.get("lat"), -90, 90);
+        const lng = parseCoord(url.searchParams.get("lng"), -180, 180);
+        const q = String(url.searchParams.get("q") || "").trim();
+        if (lat === null || lng === null || !q) {
+          return json({ error: "Missing location or query." }, 400);
+        }
+        try {
+          const u = new URL("https://photon.komoot.io/api/");
+          u.searchParams.set("q", q);
+          u.searchParams.set("lat", String(lat));
+          u.searchParams.set("lon", String(lng));
+          u.searchParams.set("limit", "5");
+          const res = await fetch(u.toString(), { headers: { accept: "application/json" } });
+          const data = await res.json().catch(() => null);
+          const feat = (data && Array.isArray(data.features)) ? data.features[0] : null;
+          if (!feat) return json({ error: "No place found." }, 404);
+          const c = feat.geometry.coordinates;
+          return json({ name: feat.properties && (feat.properties.name || feat.properties.street) || q, lat: c[1], lng: c[0] });
+        } catch {
+          return json({ error: "Place search is not available right now." }, 502);
         }
       }
 
@@ -1222,6 +1443,17 @@ const server = Bun.serve({
         const result = createReport(body);
         if (result.error) return json({ error: result.error }, result.status || 400);
         return json(result, 201);
+      }
+
+      const adminDeleteMatch = path.match(/^\/api\/admin\/reports\/(\d+)$/);
+      if (adminDeleteMatch && req.method === "DELETE") {
+        const token = req.headers.get("x-admin-token") || "";
+        if (!process.env.ADMIN_TOKEN || token !== process.env.ADMIN_TOKEN) {
+          return json({ error: "Not allowed." }, 403);
+        }
+        const id = Number(adminDeleteMatch[1]);
+        q.deleteReport.run(id);
+        return json({ ok: true });
       }
 
       const photoMatch = path.match(/^\/api\/reports\/(\d+)\/photo$/);
@@ -1274,6 +1506,70 @@ const server = Bun.serve({
         const result = resolveSos(Number(sosMatch[1]), body);
         if (result.error) return json({ error: result.error }, result.status || 400);
         return json(result);
+      }
+
+      if (path === "/api/live-share" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body) return json({ error: "Invalid JSON body." }, 400);
+        const result = createLiveShare(body);
+        if (result.error) return json({ error: result.error }, result.status || 400);
+        return json(result, 201);
+      }
+
+      const liveUpdateMatch = path.match(/^\/api\/live-share\/(.+)\/update$/);
+      if (liveUpdateMatch && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body) return json({ error: "Invalid JSON body." }, 400);
+        const result = updateLiveShare({ ...body, token: decodeURIComponent(liveUpdateMatch[1]) });
+        if (result.error) return json({ error: result.error }, result.status || 400);
+        return json(result);
+      }
+
+      const liveGetMatch = path.match(/^\/api\/live-share\/(.+)$/);
+      if (liveGetMatch && req.method === "GET") {
+        const result = getLiveShare(decodeURIComponent(liveGetMatch[1]));
+        if (result.error) return json({ error: result.error }, result.status || 400);
+        return json(result);
+      }
+
+      const liveStopMatch = path.match(/^\/api\/live-share\/(.+)\/stop$/);
+      if (liveStopMatch && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body) return json({ error: "Invalid JSON body." }, 400);
+        const result = stopLiveShare({ ...body, token: decodeURIComponent(liveStopMatch[1]) });
+        if (result.error) return json({ error: result.error }, result.status || 400);
+        return json(result);
+      }
+
+      if (path === "/api/reputation" && req.method === "GET") {
+        const clientId = url.searchParams.get("clientId");
+        if (!validClientId(clientId)) return json({ score: 0 });
+        const row = q.getReputation.get(clientId);
+        return json({ score: row ? row.score : 0 });
+      }
+
+      if (path === "/api/export" && req.method === "GET") {
+        const reports = q.activeSince.all(Date.now() - 365 * 24 * 60 * 60 * 1000).map((r) => ({
+          id: r.id, utility: r.utility, lat: r.lat, lng: r.lng,
+          client_id: r.client_id, created_at: r.created_at, resolved_at: r.resolved_at, photo: r.photo,
+        }));
+        return json({ reports, exported_at: Date.now() });
+      }
+
+      if (path === "/api/import" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body || !Array.isArray(body.reports)) return json({ error: "Invalid body." }, 400);
+        let n = 0;
+        for (const r of body.reports) {
+          if (!TYPES.includes(r.utility)) continue;
+          const lat = parseCoord(r.lat, -90, 90);
+          const lng = parseCoord(r.lng, -180, 180);
+          if (lat === null || lng === null) continue;
+          const cid = validClientId(r.client_id) ? r.client_id : "imported";
+          q.insertReport.run(r.utility, round3(lat), round3(lng), cid, r.created_at || Date.now());
+          n++;
+        }
+        return json({ ok: true, imported: n });
       }
 
       if (path.startsWith("/api/")) return json({ error: "Not found." }, 404);

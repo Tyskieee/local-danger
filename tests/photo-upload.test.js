@@ -15,18 +15,20 @@ async function waitForServer(port, timeoutMs = 5000) {
 
 test("photo upload validates and stores", async () => {
   const port = 3200 + Math.floor(Math.random() * 500);
+  const dbPath = `${process.env.TMPDIR || process.env.TEMP || "/tmp"}/ld-photo-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`;
   const proc = spawn(["bun", "server.js"], {
-    env: { ...process.env, PORT: String(port) },
+    env: { ...process.env, PORT: String(port), DB_PATH: dbPath },
     stdout: "pipe",
     stderr: "pipe",
   });
   try {
     await waitForServer(port);
 
+    const clientId = `test-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const reportRes = await fetch(`http://127.0.0.1:${port}/api/reports`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ type: "power", lat: 14.6, lng: 121.0, clientId: "abc12345" }),
+      body: JSON.stringify({ type: "power", lat: 14.6, lng: 121.0, clientId }),
     });
     const report = await reportRes.json();
     const id = report.id;
@@ -35,7 +37,7 @@ test("photo upload validates and stores", async () => {
     let res = await fetch(`http://127.0.0.1:${port}/api/reports/${id}/photo`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: "abc12345", photo: good }),
+      body: JSON.stringify({ clientId, photo: good }),
     });
     expect(res.status).toBe(200);
 
@@ -48,17 +50,20 @@ test("photo upload validates and stores", async () => {
     res = await fetch(`http://127.0.0.1:${port}/api/reports/${id}/photo`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: "abc12345", photo: big }),
+      body: JSON.stringify({ clientId, photo: big }),
     });
     expect(res.status).toBe(400);
 
     const bad = await fetch(`http://127.0.0.1:${port}/api/reports/${id}/photo`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: "abc12345", photo: "not-an-image" }),
+      body: JSON.stringify({ clientId, photo: "not-an-image" }),
     });
     expect(bad.status).toBe(400);
   } finally {
     proc.kill();
+    try { require("node:fs").unlinkSync(dbPath); } catch {}
+    try { require("node:fs").unlinkSync(dbPath + "-wal"); } catch {}
+    try { require("node:fs").unlinkSync(dbPath + "-shm"); } catch {}
   }
-});
+}, 30000);

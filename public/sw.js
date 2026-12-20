@@ -1,8 +1,21 @@
-const CACHE = "local-hazards-v63";
-const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/route-hazards.js", "/emergency-numbers.js", "/i18n.js", "/manifest.json", "/icon.svg"];
+const CACHE = "local-hazards-v86";
+const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/route-hazards.js", "/trusted-contacts.js", "/emergency-numbers.js", "/i18n.js", "/image-resize.js", "/sos-message.js", "/command-parser.js", "/command-runner.js", "/route-alternatives.js", "/driving-mode.js", "/share.html", "/manifest.json", "/icon.svg"];
 self.addEventListener("install", (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  e.waitUntil(
+    caches.open(CACHE).then((c) =>
+      c.addAll(SHELL).then(() =>
+        Promise.all([
+          fetch("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", { mode: "cors" })
+            .then((r) => (r.ok ? c.put("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", r) : null))
+            .catch(() => null),
+          fetch("https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", { mode: "cors" })
+            .then((r) => (r.ok ? c.put("https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", r) : null))
+            .catch(() => null),
+        ])
+      )
+    )
+  );
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(

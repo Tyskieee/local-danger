@@ -10,6 +10,10 @@
   <link rel="stylesheet" href="/styles.css" />
   <link rel="manifest" href="/manifest.json" />
   <script src="/emergency-numbers.js"></script>
+  <script src="/command-parser.js"></script>
+  <script src="/command-runner.js"></script>
+  <script src="/driving-mode.js"></script>
+  <script src="/route-alternatives.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -43,8 +47,19 @@
         <button id="cacheAreaBtn" class="low-signal-btn" type="button" data-i18n="header.saveArea">💾 Save area for offline</button>
         <button id="batterySaverBtn" class="low-signal-btn" type="button" aria-pressed="false" data-i18n="header.battery.off">🔋 Battery saver: off</button>
         <button id="safeShareBtn" class="low-signal-btn" type="button" data-i18n="header.safe">✅ I'm safe</button>
-      </div>
+            </div>
+      <section class="cmd-box" aria-label="Command automation">
+        <h2>Voice and command automation</h2>
+        <p class="cmd-note">Type or speak a command. Examples: "route to Quezon City", "show SOS", "report flood", "zoom in".</p>
+        <div class="cmd-row">
+          <input id="cmdInput" type="text" placeholder="Type a command" aria-label="Command" />
+          <button id="cmdRunBtn" class="btn btn-ghost" type="button">Run</button>
+          <button id="cmdMicBtn" class="btn btn-ghost" type="button">🎤 Speak</button>
+        </div>
+        <p id="cmdStatus" class="cmd-status" aria-live="polite"></p>
+      </section>
     </section>
+
     <section class="tab-panel tab-map is-active" id="tab-map" data-tab="map" aria-label="Map">
       <section class="map-wrap" id="mapWrap" aria-label="Map of recent reports and routes">
         <div id="map"></div>
@@ -92,6 +107,8 @@
           <span id="mapLocLabel" data-i18n="map.useLocation">Use my location</span>
         </button>
         <button class="map-clean-btn" id="mapCleanBtn" type="button" aria-label="Hide map overlays" title="Hide overlays">Hide UI</button>
+        <button class="map-cmd-btn" id="mapCmdBtn" type="button" aria-label="Voice command" title="Voice command">🎤</button>
+        <button class="map-drive-btn" id="mapDriveBtn" type="button" aria-label="Driving mode" title="Driving mode">🚗</button>
       </section>
 
       <div class="map-bottom" id="mapBottom">
@@ -142,11 +159,8 @@
                  <button id="routeBtn" class="btn btn-primary route-btn" type="button" disabled data-i18n="route.find">Find a route</button>
         <div id="routeResult" class="route-result" hidden></div>
         <div class="route-voice" id="routeVoice" hidden>
-          <button id="navBtn" class="route-nav-btn" type="button" hidden>▶ Drive</button>
-          <button id="walkBtn" class="route-nav-btn" type="button" hidden>🚶 Walk</button>
           <button id="voiceBtn" class="route-voice-btn" type="button" aria-pressed="true">🔊 Voice alerts: on</button>
           <span class="route-voice-note" id="voiceNote">Hazards ahead on this route are read aloud.</span>
-          <span class="route-nav-progress" id="navProgress" hidden></span>
         </div>
                  <p class="route-note" data-i18n="route.note">Routes use Valhalla with OpenStreetMap data. We pick the fastest route, then avoid hazards from people and official alerts, such as road closures, road works, and PAGASA flood areas. If a hazard sits at the start, destination, or blocks all roads, the route keeps it and shows a warning. Road works near the route add a delay warning. All hazards within 5 km of the route are plotted on the map. While a route is open, we check the route again about every minute for new hazards, and voice alerts read out hazards on the route when you get close to them. Live traffic and weather map layers are for viewing only; they do not change the route.</p>
       </section>
@@ -176,8 +190,27 @@
             <a id="sosTextBtn" class="btn btn-ghost" href="#" data-i18n="sos.text">Text location</a>
             <button id="sosCopyBtn" class="btn btn-ghost" type="button" data-i18n="sos.copy">Copy message</button>
           </div>
+          <div id="sosTrusted" class="sos-trusted" hidden></div>
         </div>
       </section>
+
+      <section class="trusted-contacts" id="trustedContacts" aria-label="Trusted contacts">
+        <div class="trusted-head">
+          <h2>Trusted contacts</h2>
+          <p class="trusted-note">People who get a text with your location when you press SOS. Stored on this phone only.</p>
+        </div>
+        <form id="trustedForm" class="trusted-form">
+          <input id="trustedName" type="text" placeholder="Name" aria-label="Contact name" />
+          <input id="trustedPhone" type="tel" placeholder="Phone number" aria-label="Contact phone" />
+          <button id="trustedAddBtn" type="submit" class="btn btn-ghost">Add</button>
+        </form>
+        <ul id="trustedList" class="trusted-list"></ul>
+        <div class="trusted-backup">
+          <button id="trustedExportBtn" class="btn btn-ghost" type="button">Export encrypted</button>
+          <button id="trustedImportBtn" class="btn btn-ghost" type="button">Import encrypted</button>
+        </div>
+      </section>
+
 
       <section class="sos-alert" id="sosAlert" aria-label="Active SOS alerts" hidden>
         <div class="sos-alert-head">
@@ -345,10 +378,27 @@
     </div>
   </div>
 
+  <div class="drive-mode" id="driveMode" role="dialog" aria-modal="true" aria-label="Driving mode" hidden>
+    <div class="drive-mode-top">
+      <h2>Driving mode</h2>
+      <div class="drive-mode-turns" id="driveModeTurns" aria-live="polite"></div>
+    </div>
+    <div class="drive-mode-bottom">
+      <button class="drive-mode-mic" id="driveModeMic" type="button">🎤 Speak command</button>
+      <p class="drive-mode-heard" id="driveModeHeard" aria-live="polite"></p>
+      <div class="drive-mode-actions">
+        <button class="drive-mode-btn" id="driveModeReport" type="button">Report hazard</button>
+        <button class="drive-mode-btn" id="driveModeVoiceAlerts" type="button">Voice alerts: on</button>
+        <button class="drive-mode-btn" id="driveModeStop" type="button">Stop driving mode</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="/route-hazards.js"></script>
+  <script src="/trusted-contacts.js"></script>
   <script type="module" src="/image-resize.js"></script>
   <script type="module" src="/sos-message.js"></script>
   <script src="/i18n.js"></script>
