@@ -937,6 +937,15 @@ function persistTrafficSignalCache() {
   } catch {}
 }
 
+// Bundled local traffic-signal dataset for served areas. Loaded once.
+let BUNDLED_TRAFFIC_SIGNALS = [];
+try {
+  const tsPath = join(ROOT, "data", "traffic-signals.json");
+  if (existsSync(tsPath)) {
+    BUNDLED_TRAFFIC_SIGNALS = JSON.parse(readFileSync(tsPath, "utf8"));
+  }
+} catch {}
+
 async function fetchTrafficSignals(bbox) {
   const key = [bbox.south, bbox.west, bbox.north, bbox.east].map((n) => n.toFixed(3)).join(",");
   const cached = TRAFFIC_SIGNAL_CACHE.get(key);
@@ -944,29 +953,11 @@ async function fetchTrafficSignals(bbox) {
     return cached.signals;
   }
   const { south, west, north, east } = bbox;
-  const q = `[out:json][timeout:10];node["highway"="traffic_signals"](${south},${west},${north},${east});out;`;
-  const urls = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-  ];
-  for (const url of urls) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "LocalDanger/1.0" },
-        body: "data=" + encodeURIComponent(q),
-        signal: AbortSignal.timeout(2000),
-      });
-      const data = await res.json().catch(() => null);
-      const signals = (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
-      TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
-      persistTrafficSignalCache();
-      return signals;
-    } catch {
-      // Try next mirror.
-    }
-  }
-  return [];
+  const signals = BUNDLED_TRAFFIC_SIGNALS.filter(
+    (s) => s.lat >= south && s.lat <= north && s.lng >= west && s.lng <= east
+  );
+  TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
+  return signals;
 }
 
 async function valhallaRouteOptions(locations, opts = {}) {
