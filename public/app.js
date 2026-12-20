@@ -218,6 +218,8 @@
     activeLayer: null,
     trafficLightsOn: false,
     trafficLightMarkers: [],
+    servicesOn: false,
+    serviceMarkers: [],
     lowSignal: readLowSignal(),
     autoLowSignal: false,
     summarySavedAt: null,
@@ -600,9 +602,11 @@
   map.on("zoomend", () => {
     if (state.summary) renderMarkers(state.summary.reports, state.summary.official);
     if (state.trafficLightsOn) loadTrafficLights();
+    if (state.servicesOn) loadServices();
   });
   map.on("moveend", () => {
     if (state.trafficLightsOn) loadTrafficLights();
+    if (state.servicesOn) loadServices();
   });
   const reportMarkers = new Map();
   const routeLayer = L.layerGroup().addTo(map);
@@ -3030,6 +3034,17 @@
     tlBtn.append(dot, document.createTextNode("Traffic lights"));
     tlBtn.addEventListener("click", () => toggleTrafficLights());
     els.mapFilter.append(tlBtn);
+
+    const svcBtn = makeEl("button", "map-filter-btn map-layer-btn");
+    svcBtn.type = "button";
+    svcBtn.dataset.layer = "services";
+    svcBtn.style.setProperty("--u", "#10b981");
+    svcBtn.setAttribute("aria-pressed", "false");
+    const svcDot = makeEl("span", "map-filter-dot");
+    svcDot.style.background = "#10b981";
+    svcBtn.append(svcDot, document.createTextNode("Services"));
+    svcBtn.addEventListener("click", () => toggleServices());
+    els.mapFilter.append(svcBtn);
   }
 
   function toggleMapFilter(key) {
@@ -3164,6 +3179,50 @@
     updateTrafficLightButton();
     if (state.trafficLightsOn) loadTrafficLights();
     else clearTrafficLights();
+  }
+
+  function updateServicesButton() {
+    const btn = els.mapFilter && els.mapFilter.querySelector('.map-layer-btn[data-layer="services"]');
+    if (btn) btn.setAttribute("aria-pressed", state.servicesOn ? "true" : "false");
+  }
+
+  function clearServices() {
+    for (const m of state.serviceMarkers) { try { map.removeLayer(m); } catch {} }
+    state.serviceMarkers = [];
+  }
+
+  async function loadServices() {
+    if (!state.servicesOn) return;
+    const b = map.getBounds();
+    const q = `[out:json][timeout:10];(node["amenity"="hospital"](${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()});node["amenity"="fire_station"](${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()});node["amenity"="police"](${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}););out;`;
+    try {
+      const res = await fetch("https://overpass-api.de/api/interpreter", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "LocalDanger/1.0" },
+        body: "data=" + encodeURIComponent(q),
+        signal: AbortSignal.timeout(4000),
+      });
+      const data = await res.json().catch(() => null);
+      clearServices();
+      const colors = { hospital: "#ef4444", fire_station: "#f97316", police: "#3b82f6" };
+      for (const el of data?.elements || []) {
+        const kind = el.tags && el.tags.amenity;
+        const color = colors[kind] || "#10b981";
+        const m = L.circleMarker([el.lat, el.lon], { radius: 5, color, fillColor: color, fillOpacity: 0.9 });
+        m.bindPopup(kind ? kind.replace("_", " ") : "service");
+        m.addTo(map);
+        state.serviceMarkers.push(m);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  function toggleServices() {
+    state.servicesOn = !state.servicesOn;
+    updateServicesButton();
+    if (state.servicesOn) loadServices();
+    else clearServices();
   }
 
   function renderMarkers(reports, official) {

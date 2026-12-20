@@ -1,4 +1,4 @@
-const CACHE = "local-hazards-v87";
+const CACHE = "local-hazards-v88";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/route-hazards.js", "/trusted-contacts.js", "/emergency-numbers.js", "/i18n.js", "/image-resize.js", "/sos-message.js", "/command-parser.js", "/command-runner.js", "/route-alternatives.js", "/driving-mode.js", "/share.html", "/manifest.json", "/icon.svg"];
 self.addEventListener("install", (e) => {
   self.skipWaiting();
