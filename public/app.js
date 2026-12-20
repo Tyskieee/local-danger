@@ -108,6 +108,7 @@
     driveModeMic: $("driveModeMic"),
     driveModeHeard: $("driveModeHeard"),
     driveModeTurns: $("driveModeTurns"),
+    driveModeEta: $("driveModeEta"),
     driveModeReport: $("driveModeReport"),
     driveModeVoiceAlerts: $("driveModeVoiceAlerts"),
     driveModeStop: $("driveModeStop"),
@@ -1548,6 +1549,10 @@
             savedAt: state.routeSavedAt,
           };
           persistCache();
+          if (state.drivingMode && els.driveModeEta) {
+            const sec = (state.route && state.route.durationSec) || 0;
+            els.driveModeEta.textContent = `ETA: ${Math.round(sec / 60)} min`;
+          }
         }
       }
     } catch (err) {
@@ -2380,6 +2385,12 @@
     : { open: function () {}, close: function () {}, toggleVoice: function () {}, isOpen: function () { return false; } };
   function openDrivingMode() {
     drivingMode.open();
+    if (els.driveModeEta) {
+      const r = state.route;
+      const sec = r ? (r.durationSec || 0) : 0;
+      const min = Math.round(sec / 60);
+      els.driveModeEta.textContent = r ? `ETA: ${min} min` : "No route planned.";
+    }
     if (els.driveModeTurns) {
       els.driveModeTurns.replaceChildren();
       const r = state.route;
