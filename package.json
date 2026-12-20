@@ -1,0 +1,11 @@
+{
+  "name": "local-danger",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Check local outages and road hazards, and find a route around them.",
+  "scripts": {
+    "start": "bun server.js",
+    "test": "bun test"
+  },
+  "dependencies": {}
+}

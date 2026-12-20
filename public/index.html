@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Check local outages and road hazards near you, and find a route around them." />
+  <title>Local Danger — Local outages and road hazards</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%232f4be0'/%3E%3Ccircle cx='12' cy='12' r='3.2' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="manifest" href="/manifest.json" />
+  <script src="/emergency-numbers.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+          <path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2" />
+        </svg>
+      </span>
+      <div>
+        <h1 data-i18n="app.title">Local Danger</h1>
+        <p data-i18n="app.tagline">Check local dangers and road hazards near you. Find a way around them. Help people who need it.</p>
+      </div>
+    </div>
+    <button id="attachPhotoBtn" class="low-signal-btn" type="button" hidden>📷 Capture photo</button>
+  </header>
+
+  <div class="low-signal-bar" id="lowSignalBar" role="status" aria-live="polite" hidden>
+    <span class="low-signal-text" id="lowSignalText"></span>
+    <button class="low-signal-update" id="lowSignalRefresh" type="button" data-i18n="lowSignal.update">Update now</button>
+  </div>
+
+      <a class="skip-link" href="#main" data-i18n="skip.main">Skip to main content</a>
+  <main class="layout" id="main">
+    <section class="tab-panel tab-options" id="tab-options" data-tab="options" aria-label="Options" hidden>
+      <div class="options-grid">
+        <button id="lowSignalBtn" class="low-signal-btn" type="button" aria-pressed="false" data-i18n="header.lowSignal.off">📶 Low-signal: off</button>
+        <button id="darkModeBtn" class="low-signal-btn" type="button" aria-pressed="false" data-i18n="header.dark.off">🌙 Dark: off</button>
+        <button id="clearTileCacheBtn" class="low-signal-btn" type="button" data-i18n="header.clearMap">🧹 Clear saved map</button>
+        <button id="cacheAreaBtn" class="low-signal-btn" type="button" data-i18n="header.saveArea">💾 Save area for offline</button>
+        <button id="batterySaverBtn" class="low-signal-btn" type="button" aria-pressed="false" data-i18n="header.battery.off">🔋 Battery saver: off</button>
+        <button id="safeShareBtn" class="low-signal-btn" type="button" data-i18n="header.safe">✅ I'm safe</button>
+      </div>
+    </section>
+    <section class="tab-panel tab-map is-active" id="tab-map" data-tab="map" aria-label="Map">
+      <section class="map-wrap" id="mapWrap" aria-label="Map of recent reports and routes">
+        <div id="map"></div>
+        <div class="map-float" id="mapFloat">
+          <button class="map-float-toggle" id="mapFloatToggle" type="button" aria-expanded="true">▾</button>
+          <div class="map-float-body" id="mapFloatBody">
+          <div class="location-card">
+            <div class="location-info">
+              <span class="pin" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z" />
+                  <circle cx="12" cy="10" r="2.5" />
+                </svg>
+              </span>
+              <div>
+                <div class="location-title" id="locText">Location not set</div>
+                <div class="location-sub" id="locSub">Share your area to check for problems near you.</div>
+              </div>
+            </div>
+            <div class="location-actions">
+              <button id="locBtn" class="btn btn-primary" type="button" data-i18n="map.useLocation">Use my location</button>
+              <button id="changeBtn" class="btn btn-ghost" type="button" hidden data-i18n="map.pickOnMap">Pick on map</button>
+            </div>
+          </div>
+          <div id="verdict" class="verdict verdict-idle" role="status" aria-live="polite">
+            <span class="verdict-dot" aria-hidden="true"></span>
+            <div>
+              <div class="verdict-title" id="verdictTitle" data-i18n="verdict.title">Check your area</div>
+              <div class="verdict-sub" id="verdictSub" data-i18n="verdict.sub">Set your location to see reports from the last 3 hours.</div>
+            </div>
+          </div>
+          </div>
+        </div>
+        <div class="map-filter" id="mapFilter" role="group" aria-label="Map filters"></div>
+        <div class="map-layer" id="mapLayer" hidden>
+          <iframe id="mapLayerFrame" title="Live map layer" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+          <button class="map-layer-close" id="mapLayerClose" type="button">Back to reports</button>
+        </div>
+        <div class="map-hint" id="mapHint" data-i18n="map.hint">Click the map to drop your pin.</div>
+        <button class="map-loc-btn" id="mapLocBtn" type="button" aria-label="Use my location to check my area">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+          <span id="mapLocLabel" data-i18n="map.useLocation">Use my location</span>
+        </button>
+        <button class="map-clean-btn" id="mapCleanBtn" type="button" aria-label="Hide map overlays" title="Hide overlays">Hide UI</button>
+      </section>
+
+      <div class="map-bottom" id="mapBottom">
+        <button class="map-bottom-toggle" id="mapBottomToggle" type="button" aria-expanded="false">▲ Route &amp; details</button>
+        <div class="map-bottom-content" id="mapBottomContent" hidden>
+          <button class="drive-open" id="driveBtn" type="button">
+        <span class="drive-open-icon" aria-hidden="true">🎙️</span>
+        <span>
+          <strong data-i18n="drive.title">Driving? Report in one tap</strong>
+          <small data-i18n="drive.sub">Tap, say "flood" or "traffic", and go. No typing.</small>
+        </span>
+      </button>
+
+
+      <section class="route-card" id="routeCard" aria-label="Route planner">
+        <div class="route-head">
+          <div>
+            <h2 data-i18n="route.title">Find a way around</h2>
+            <p data-i18n="route.sub">Search a start and a destination, or pick them on the map. We check people's reports, official road closures and road works, and flood areas on the way, and route around them.</p>
+          </div>
+          <span class="route-mode" data-i18n="route.mode">Drive</span>
+        </div>
+        <div class="route-points">
+          <div class="route-point">
+            <span class="route-dot route-dot-a" aria-hidden="true"></span>
+            <div class="route-point-text search-field">
+              <label class="route-label" for="fromInput" data-i18n="route.from">From</label>
+              <input id="fromInput" class="route-input" type="search" placeholder="Search start address or place" data-i18n="route.fromPlaceholder" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="fromResults" />
+              <div id="fromResults" class="search-results" role="listbox" hidden></div>
+            </div>
+            <div class="route-point-actions">
+              <button id="fromMeBtn" class="mini-btn" type="button" hidden aria-label="Use my area as the start">My area</button>
+              <button id="fromPickBtn" class="mini-btn" type="button">Pick</button>
+            </div>
+          </div>
+          <div class="route-point">
+            <span class="route-dot route-dot-b" aria-hidden="true"></span>
+            <div class="route-point-text search-field">
+              <label class="route-label" for="toInput" data-i18n="route.to">To</label>
+              <input id="toInput" class="route-input" type="search" placeholder="Search destination address or place" data-i18n="route.toPlaceholder" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="toResults" />
+              <div id="toResults" class="search-results" role="listbox" hidden></div>
+            </div>
+            <div class="route-point-actions">
+              <button id="toPickBtn" class="mini-btn" type="button">Pick</button>
+            </div>
+          </div>
+        </div>
+                 <button id="routeBtn" class="btn btn-primary route-btn" type="button" disabled data-i18n="route.find">Find a route</button>
+        <div id="routeResult" class="route-result" hidden></div>
+        <div class="route-voice" id="routeVoice" hidden>
+          <button id="navBtn" class="route-nav-btn" type="button" hidden>▶ Drive</button>
+          <button id="walkBtn" class="route-nav-btn" type="button" hidden>🚶 Walk</button>
+          <button id="voiceBtn" class="route-voice-btn" type="button" aria-pressed="true">🔊 Voice alerts: on</button>
+          <span class="route-voice-note" id="voiceNote">Hazards ahead on this route are read aloud.</span>
+          <span class="route-nav-progress" id="navProgress" hidden></span>
+        </div>
+                 <p class="route-note" data-i18n="route.note">Routes use Valhalla with OpenStreetMap data. We pick the fastest route, then avoid hazards from people and official alerts, such as road closures, road works, and PAGASA flood areas. If a hazard sits at the start, destination, or blocks all roads, the route keeps it and shows a warning. Road works near the route add a delay warning. All hazards within 5 km of the route are plotted on the map. While a route is open, we check the route again about every minute for new hazards, and voice alerts read out hazards on the route when you get close to them. Live traffic and weather map layers are for viewing only; they do not change the route.</p>
+      </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel tab-sos" id="tab-sos" data-tab="sos" aria-label="Emergency SOS" hidden>
+      <section class="sos-card" id="sosCard" aria-label="Emergency SOS">
+        <div class="sos-head">
+          <div>
+            <h2 data-i18n="sos.title">Emergency SOS</h2>
+            <p id="sosStatus" data-i18n="sos.status">For immediate danger, press SOS. It opens your country's emergency number and shows your location to app users. Call local emergency services first if you can.</p>
+          </div>
+          <button id="sosBtn" class="btn btn-sos" type="button" data-i18n="sos.btn">SOS</button>
+          <button id="sosSafeBtn" class="btn btn-ghost" type="button" hidden data-i18n="sos.handled">Mark as handled</button>
+        </div>
+        <div id="sosConfirm" class="sos-confirm" hidden>
+          <p id="sosCallWhat"></p>
+          <div class="sos-call-number-row">
+            <span class="sos-call-number" id="sosCallNumber">911</span>
+            <span class="sos-call-sub" id="sosCallSub"></span>
+          </div>
+          <p class="sos-call-message" id="sosCallMessage"></p>
+          <div class="sos-actions">
+            <a id="sosCallBtn" class="btn btn-sos" href="tel:911" data-i18n="sos.call911">Call 911</a>
+            <a id="sosTextBtn" class="btn btn-ghost" href="#" data-i18n="sos.text">Text location</a>
+            <button id="sosCopyBtn" class="btn btn-ghost" type="button" data-i18n="sos.copy">Copy message</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sos-alert" id="sosAlert" aria-label="Active SOS alerts" hidden>
+        <div class="sos-alert-head">
+          <h2 data-i18n="sos.responders">People who need help now</h2>
+          <span class="sos-alert-tag" data-i18n="sos.forResponders">For responders</span>
+        </div>
+        <div class="sos-list" id="sosList"></div>
+      </section>
+    </section>
+
+    <section class="tab-panel tab-reports" id="tab-reports" data-tab="reports" aria-label="Reports and routes" hidden>
+      <section class="alerts-card" id="alertsCard" aria-label="Official alerts near you">
+        <div class="alerts-head">
+          <h2 data-i18n="alerts.title">Official alerts near you</h2>
+          <span class="alerts-count" id="alertsCount"></span>
+        </div>
+        <ul class="alert-list" id="alertList"></ul>
+        <p class="alerts-note" data-i18n="alerts.note">Alerts come from public services and can be old or far away. Tap Show to see the alert on the map. Follow local officials for orders.</p>
+      </section>
+
+      <h2 class="group-title" data-i18n="group.utilities">Utilities</h2>
+      <div class="cards" id="cards">
+        <article class="card" data-utility="power" style="--u:#f59e0b">
+          <span class="card-icon" aria-hidden="true">⚡</span>
+          <div class="card-body">
+            <h2 data-i18n="type.power">Power</h2>
+            <p class="card-status" id="status-power" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="power" type="button" data-i18n="report.outage">Report outage</button>
+        </article>
+
+        <article class="card" data-utility="water" style="--u:#0ea5e9">
+          <span class="card-icon" aria-hidden="true">💧</span>
+          <div class="card-body">
+            <h2 data-i18n="type.water">Water</h2>
+            <p class="card-status" id="status-water" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="water" type="button" data-i18n="report.outage">Report outage</button>
+        </article>
+
+        <article class="card" data-utility="internet" style="--u:#7c3aed">
+          <span class="card-icon" aria-hidden="true">📶</span>
+          <div class="card-body">
+            <h2 data-i18n="type.internet">Internet</h2>
+            <p class="card-status" id="status-internet" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="internet" type="button" data-i18n="report.outage">Report outage</button>
+        </article>
+
+        <article class="card" data-utility="mobile" style="--u:#10b981">
+          <span class="card-icon" aria-hidden="true">📱</span>
+          <div class="card-body">
+            <h2 data-i18n="type.mobile">Mobile</h2>
+            <p class="card-status" id="status-mobile" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="mobile" type="button" data-i18n="report.outage">Report outage</button>
+        </article>
+
+        <h2 class="group-title group-title-inline" data-i18n="group.roadsTravel">Roads and travel</h2>
+
+        <article class="card" data-utility="flood" style="--u:#1d4ed8">
+          <span class="card-icon" aria-hidden="true">🌊</span>
+          <div class="card-body">
+            <h2 data-i18n="type.flood">Flood</h2>
+            <p class="card-status" id="status-flood" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="flood" type="button" data-i18n="report.flood">Report flood</button>
+        </article>
+
+        <article class="card" data-utility="traffic" style="--u:#ea580c">
+          <span class="card-icon" aria-hidden="true">🚦</span>
+          <div class="card-body">
+            <h2 data-i18n="type.traffic">Traffic</h2>
+            <p class="card-status" id="status-traffic" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="traffic" type="button" data-i18n="report.traffic">Report traffic</button>
+        </article>
+
+        <article class="card" data-utility="roadworks" style="--u:#ca8a04">
+          <span class="card-icon" aria-hidden="true">🚧</span>
+          <div class="card-body">
+            <h2 data-i18n="type.roadworks">Roadworks</h2>
+            <p class="card-status" id="status-roadworks" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="roadworks" type="button" data-i18n="report.roadworks">Report roadworks</button>
+        </article>
+
+        <article class="card" data-utility="closure" style="--u:#dc2626">
+          <span class="card-icon" aria-hidden="true">⛔</span>
+          <div class="card-body">
+            <h2 data-i18n="type.closure">Road closure</h2>
+            <p class="card-status" id="status-closure" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="closure" type="button" data-i18n="report.closure">Report closure</button>
+        </article>
+
+        <article class="card" data-utility="accident" style="--u:#be123c">
+          <span class="card-icon" aria-hidden="true">💥</span>
+          <div class="card-body">
+            <h2 data-i18n="type.accident">Accident</h2>
+            <p class="card-status" id="status-accident" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="accident" type="button" data-i18n="report.accident">Report accident</button>
+        </article>
+
+        <article class="card" data-utility="hazard" style="--u:#57534e">
+          <span class="card-icon" aria-hidden="true">⚠️</span>
+          <div class="card-body">
+            <h2 data-i18n="type.hazard">Road hazard</h2>
+            <p class="card-status" id="status-hazard" data-i18n="status.setLocation">Set your location to check.</p>
+          </div>
+          <button class="btn report-btn" data-utility="hazard" type="button" data-i18n="report.hazard">Report hazard</button>
+        </article>
+      </div>
+
+      <section class="my-reports" id="myReports" aria-label="My reports">
+        <h2 class="group-title">My reports</h2>
+        <ul class="my-report-list" id="myReportList"></ul>
+        <p class="my-reports-empty" id="myReportsEmpty">You have not sent any reports yet.</p>
+      </section>
+
+      <p class="fineprint" data-i18n="reports.note">Low-signal mode saves the last map tiles, alerts, and route on this phone, so you can still see them when the signal is weak. The banner shows how old the saved data is. Reports from people are grouped by area and disappear after 3 hours. Official alerts come from public services, such as PAGASA, PHIVOLCS, NASA, GDACS, USGS, OpenStreetMap, and Baguio City, and can last for days. Official alerts from far away also show on the map. Traffic and weather map layers come from Waze and Windy. Your exact spot is never shown, except when you send an SOS. SOS alerts are visible only to people using this app. The SOS button opens your phone dialer with your country's emergency number. The app cannot send your location to 911 by itself, so read the message on screen to the operator. Use routes as a guide only. Roads can change fast.</p>
+    </section>
+
+    <details class="firstaid" id="firstAid">
+      <summary data-i18n="firstaid.summary">First aid and safety tips (offline)</summary>
+      <ul>
+        <li data-i18n="firstaid.1">Call local emergency services first. 911 may not be the right number everywhere.</li>
+        <li data-i18n="firstaid.2">Stay calm. Move to a safe spot away from traffic, water, or fire.</li>
+        <li data-i18n="firstaid.3">Keep your phone charged. Use battery saver mode.</li>
+        <li data-i18n="firstaid.4">If someone is hurt, do not move them unless there is danger.</li>
+        <li data-i18n="firstaid.5">Share your location with family or responders using Copy or Text.</li>
+      </ul>
+    </details>
+  </main>
+
+  <nav class="tabbar" aria-label="Main tabs">
+    <button class="tab-btn is-active" type="button" data-tab="map" aria-current="page">
+      <span class="tab-ico" aria-hidden="true">🗺️</span>
+      <span data-i18n="tab.map">Map</span>
+    </button>
+    <button class="tab-btn tab-btn-sos" type="button" data-tab="sos">
+      <span class="tab-ico" aria-hidden="true">🆘</span>
+      <span data-i18n="tab.sos">SOS</span>
+    </button>
+    <button class="tab-btn" type="button" data-tab="reports">
+      <span class="tab-ico" aria-hidden="true">📝</span>
+      <span data-i18n="tab.reports">Reports</span>
+    </button>
+    <button class="tab-btn" type="button" data-tab="options">
+      <span class="tab-ico" aria-hidden="true">⚙️</span>
+      <span>Options</span>
+    </button>
+  </nav>
+
+  <div class="drive-sheet" id="driveSheet" role="dialog" aria-modal="true" aria-label="Quick report while driving" hidden>
+    <div class="drive-box">
+      <button class="drive-close" id="driveClose" type="button" aria-label="Close quick report">×</button>
+      <h2>Quick report</h2>
+      <p class="drive-hint" id="driveHint">Tap once, then say what you see: flood, traffic, accident, roadworks, road closed, or hazard.</p>
+      <button class="drive-mic" id="driveMic" type="button">Tap and speak</button>
+      <p class="drive-heard" id="driveHeard" aria-live="polite"></p>
+      <div class="drive-types" id="driveTypes"></div>
+      <p class="drive-status" id="driveStatus" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/route-hazards.js"></script>
+  <script type="module" src="/image-resize.js"></script>
+  <script type="module" src="/sos-message.js"></script>
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  </script>
+</body>
+</html>

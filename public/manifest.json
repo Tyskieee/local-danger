@@ -1,0 +1,12 @@
+{
+  "name": "Local Danger",
+  "short_name": "Hazards",
+  "description": "Check local outages and road hazards near you, and find a route around them.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6fa",
+  "theme_color": "#2f4be0",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
