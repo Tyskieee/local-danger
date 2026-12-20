@@ -917,7 +917,15 @@ async function valhallaRoute(locations, excludeRings = []) {
 }
 
 // Fetch several route options from Valhalla, including toll roads.
+const TRAFFIC_SIGNAL_CACHE = new Map();
+const TRAFFIC_SIGNAL_TTL_MS = 10 * 60 * 1000;
+
 async function fetchTrafficSignals(bbox) {
+  const key = [bbox.south, bbox.west, bbox.north, bbox.east].map((n) => n.toFixed(3)).join(",");
+  const cached = TRAFFIC_SIGNAL_CACHE.get(key);
+  if (cached && Date.now() - cached.at < TRAFFIC_SIGNAL_TTL_MS) {
+    return cached.signals;
+  }
   const { south, west, north, east } = bbox;
   const q = `[out:json][timeout:10];node["highway"="traffic_signals"](${south},${west},${north},${east});out;`;
   try {
@@ -928,7 +936,9 @@ async function fetchTrafficSignals(bbox) {
       signal: AbortSignal.timeout(2000),
     });
     const data = await res.json().catch(() => null);
-    return (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
+    const signals = (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
+    TRAFFIC_SIGNAL_CACHE.set(key, { at: Date.now(), signals });
+    return signals;
   } catch {
     return [];
   }
