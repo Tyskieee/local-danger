@@ -916,6 +916,64 @@ async function valhallaRoute(locations, excludeRings = []) {
 }
 
 // Fetch several route options from Valhalla, including toll roads.
+function distanceToSegmentM(lat, lng, a, b) {
+  // a, b are [lng, lat]. Returns approximate meters.
+  const toRad = (x) => (x * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(b[1] - a[1]);
+  const dLng = toRad(b[0] - a[0]);
+  const meanLat = toRad((a[1] + b[1]) / 2);
+  const x = dLng * Math.cos(meanLat);
+  const y = dLat;
+  const segLen = Math.sqrt(x * x + y * y) * R;
+  if (segLen === 0) {
+    return haversineKm(lat, lng, a[1], a[0]) * 1000;
+  }
+  const t = ((toRad(lng - a[0]) * Math.cos(meanLat) * R * (x * R ? 1 : 0)) + (toRad(lat - a[1]) * R * (y * R ? 1 : 0))) / (segLen * segLen);
+  // Simplified: project point onto segment using flat approximation.
+  const px = toRad(lng - a[0]) * Math.cos(meanLat) * R;
+  const py = toRad(lat - a[1]) * R;
+  const sx = toRad(b[0] - a[0]) * Math.cos(meanLat) * R;
+  const sy = toRad(b[1] - a[1]) * R;
+  const dot = px * sx + py * sy;
+  const len2 = sx * sx + sy * sy;
+  let proj = len2 === 0 ? 0 : dot / len2;
+  proj = Math.max(0, Math.min(1, proj));
+  const cx = a[0] + (b[0] - a[0]) * proj;
+  const cy = a[1] + (b[1] - a[1]) * proj;
+  return haversineKm(lat, lng, cy, cx) * 1000;
+}
+
+function countSignalsNearRoute(coords, signals) {
+  let n = 0;
+  for (const s of signals) {
+    let minD = Infinity;
+    for (let i = 1; i < coords.length; i++) {
+      const d = distanceToSegmentM(s.lat, s.lng, coords[i - 1], coords[i]);
+      if (d < minD) minD = d;
+    }
+    if (minD <= 25) n++;
+  }
+  return n;
+}
+
+async function fetchTrafficSignals(bbox) {
+  const { south, west, north, east } = bbox;
+  const q = `[out:json][timeout:10];node["highway"="traffic_signals"](${south},${west},${north},${east});out;`;
+  try {
+    const res = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "data=" + encodeURIComponent(q),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => null);
+    return (data?.elements || []).map((e) => ({ lat: e.lat, lng: e.lon }));
+  } catch {
+    return [];
+  }
+}
+
 async function valhallaRouteOptions(locations, opts = {}) {
   const body = {
     locations: locations.map((p) => ({ lat: p.lat, lon: p.lng })),
@@ -955,6 +1013,25 @@ async function valhallaRouteOptions(locations, opts = {}) {
     if (r) {
       r.hasToll = Boolean(alt?.trip?.summary?.has_toll);
       out.push(r);
+    }
+  }
+  // Account for traffic lights along each route (local cost model).
+  if (out.length) {
+    const allCoords = out.flatMap((r) => r.coords || []);
+    if (allCoords.length) {
+      const lats = allCoords.map((c) => c[1]);
+      const lngs = allCoords.map((c) => c[0]);
+      const signals = await fetchTrafficSignals({
+        south: Math.min(...lats) - 0.001,
+        west: Math.min(...lngs) - 0.001,
+        north: Math.max(...lats) + 0.001,
+        east: Math.max(...lngs) + 0.001,
+      });
+      for (const r of out) {
+        const count = countSignalsNearRoute(r.coords || [], signals);
+        r.trafficLightCount = count;
+        r.durationSec = (r.durationSec || 0) + count * 30;
+      }
     }
   }
   return out;
