@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: traffic-signals
+  cancel-in-progress: false
+
 jobs:
   test-and-fetch:
     runs-on: ubuntu-latest
@@ -30,7 +34,8 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add data/traffic-signals.json
-            git commit -m "Update bundled traffic-signal dataset"
+            git commit -m "Update bundled traffic-signal dataset [skip ci]"
+            git pull --rebase origin main
             git push
           else
             echo "No dataset change"
