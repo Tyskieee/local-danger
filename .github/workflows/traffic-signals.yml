@@ -26,7 +26,7 @@ jobs:
         run: bun test
 
       - name: Fetch real traffic signals
-        run: bun scripts/fetch-traffic-signals.js || echo "Fetch failed; keeping current dataset"
+        run: bun scripts/fetch-traffic-signals.js
 
       - name: Commit dataset if changed
         run: |
